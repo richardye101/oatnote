@@ -1,0 +1,266 @@
+import AVFoundation
+import Foundation
+import OatnoteCore
+import Testing
+
+@Suite("OatnoteCore Tests")
+struct OatnoteCoreTests {
+
+    @Test("Markdown serialization and parsing round-trips cleanly")
+    func markdownRoundTrip() throws {
+        let start = Date(timeIntervalSince1970: 1_766_070_000)
+        let end = start.addingTimeInterval(185)
+        let original = MeetingRecord(
+            title: "Q4 Roadmap: \"Launch\" Plan",
+            startedAt: start,
+            endedAt: end,
+            durationSeconds: 185,
+            notes: "- Ship local transcripts\n\n## Action items\n- [ ] Test subheadings inside notes\n\n### Follow-ups\n- Keep everything on disk",
+            segments: [
+                TranscriptSegment(speaker: .others, text: "Sounds good, let's test the tap.", startOffset: 24, endOffset: 27),
+                TranscriptSegment(speaker: .you, text: "Welcome everyone to the sync.", startOffset: 5, endOffset: 8)
+            ],
+            detectedApp: "Zoom",
+            calendarEventTitle: "Q4 Roadmap: \"Launch\" Plan",
+            attendees: ["Alex Chen", "Jordan Patel"],
+            meetingURL: "https://zoom.us/j/123456789",
+            isUnread: true
+        )
+
+        let markdown = TranscriptStore.serializeMarkdown(original)
+        #expect(markdown.contains("- **[00:05] You:** Welcome everyone to the sync."))
+        #expect(markdown.contains("- **[00:24] Others:** Sounds good, let's test the tap."))
+
+        let parsed = try #require(TranscriptStore.parseMarkdown(markdown))
+        #expect(parsed.id == original.id)
+        #expect(parsed.title == original.title)
+        #expect(parsed.notes == original.notes)
+        #expect(parsed.detectedApp == "Zoom")
+        #expect(parsed.attendees == ["Alex Chen", "Jordan Patel"])
+        #expect(parsed.meetingURL == "https://zoom.us/j/123456789")
+        #expect(parsed.isUnread == true)
+        #expect(parsed.segments.count == 2)
+        // Chronological order preserved
+        #expect(parsed.segments[0].speaker == .you)
+        #expect(parsed.segments[0].startOffset == 5)
+        #expect(parsed.segments[1].speaker == .others)
+        #expect(parsed.segments[1].startOffset == 24)
+    }
+
+    @Test("TranscriptStore saves, reloads, and avoids filename collisions")
+    func storePersistenceAndCollisions() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("oatnote-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = TranscriptStore(directory: tempDir)
+        let now = Date(timeIntervalSince1970: 1_766_070_000)
+
+        let first = MeetingRecord(title: "Weekly Standup", startedAt: now, notes: "First run")
+        let second = MeetingRecord(title: "Weekly Standup", startedAt: now, notes: "Second run")
+
+        let url1 = try store.save(first)
+        let url2 = try store.save(second)
+
+        #expect(url1 != url2)
+        #expect(url2.lastPathComponent.hasSuffix("-2.md"))
+
+        let loaded = try store.loadAll()
+        #expect(loaded.count == 2)
+        #expect(Set(loaded.map(\.notes)) == ["First run", "Second run"])
+    }
+
+    @Test("MeetingAppCatalog matches dedicated apps, helper subprocesses, and video URLs")
+    func catalogMatching() {
+        #expect(MeetingAppCatalog.match(bundleID: "us.zoom.xos")?.displayName == "Zoom")
+        #expect(MeetingAppCatalog.match(bundleID: "us.zoom.xos")?.isBrowser == false)
+        #expect(MeetingAppCatalog.match(bundleID: "com.google.Chrome.helper.renderer")?.displayName == "Google Chrome")
+        #expect(MeetingAppCatalog.match(bundleID: "com.google.Chrome.helper.renderer")?.isBrowser == true)
+        #expect(MeetingAppCatalog.match(bundleID: "com.apple.Terminal") == nil)
+
+        let meetURL = MeetingAppCatalog.extractMeetingURL(from: [
+            nil,
+            "Join here: https://meet.google.com/abc-defg-hij?authuser=0"
+        ])
+        #expect(meetURL == "https://meet.google.com/abc-defg-hij?authuser=0")
+
+        let zoomURL = MeetingAppCatalog.extractMeetingURL(from: [
+            "https://acme.zoom.us/j/9988776655"
+        ])
+        #expect(zoomURL == "https://acme.zoom.us/j/9988776655")
+    }
+
+    @Test("MeetingDetectionEvaluator debounces mic, avoids browser false positives, combines calendar, and honors snooze")
+    func detectionHeuristics() throws {
+        var evaluator = MeetingDetectionEvaluator()
+        let config = MeetingDetectionConfig(
+            detectCalendarEvents: true,
+            detectMicrophoneApps: true,
+            detectBrowserMicWithoutOutput: false,
+            calendarLeadTimeSeconds: 120,
+            micDebounceSeconds: 2,
+            snoozeDurationSeconds: 900
+        )
+        let t0 = Date(timeIntervalSince1970: 1_766_070_000)
+
+        // Browser mic WITHOUT output and WITHOUT calendar should NOT trigger
+        let browserOnlyMic = [
+            ActiveAudioProcess(pid: 500, bundleID: "com.google.Chrome", isRunningInput: true, isRunningOutput: false)
+        ]
+        #expect(evaluator.evaluate(processes: browserOnlyMic, calendarMeetings: [], config: config, ownPID: 1, now: t0) == nil)
+        #expect(evaluator.evaluate(processes: browserOnlyMic, calendarMeetings: [], config: config, ownPID: 1, now: t0.addingTimeInterval(5)) == nil)
+
+        // Dedicated app (Zoom) debounces for 2 seconds, then triggers
+        let zoomMic = [
+            ActiveAudioProcess(pid: 501, bundleID: "us.zoom.xos", isRunningInput: true, isRunningOutput: false)
+        ]
+        #expect(evaluator.evaluate(processes: zoomMic, calendarMeetings: [], config: config, ownPID: 1, now: t0) == nil)
+        let zoomResult = evaluator.evaluate(processes: zoomMic, calendarMeetings: [], config: config, ownPID: 1, now: t0.addingTimeInterval(2.5))
+        let zoomDetected = try #require(zoomResult)
+        #expect(zoomDetected.reason == .meetingAppMic)
+        #expect(zoomDetected.appName == "Zoom")
+
+        // Combining active calendar event + Zoom mic merges into calendarAndMic with calendar title
+        let calendarEvent = CalendarMeetingCandidate(
+            eventID: "evt-1",
+            title: "Design Review",
+            startDate: t0.addingTimeInterval(60),
+            endDate: t0.addingTimeInterval(1860),
+            attendees: ["Sam"],
+            meetingURL: "https://zoom.us/j/111222333"
+        )
+        let combinedResult = evaluator.evaluate(
+            processes: zoomMic,
+            calendarMeetings: [calendarEvent],
+            config: config,
+            ownPID: 1,
+            now: t0.addingTimeInterval(3)
+        )
+        let combined = try #require(combinedResult)
+        #expect(combined.reason == .calendarAndMic)
+        #expect(combined.title == "Design Review")
+        #expect(combined.attendees == ["Sam"])
+
+        // Snoozing suppresses re-detection until snooze expires
+        evaluator.snooze(combined, now: t0.addingTimeInterval(3), duration: 900)
+        #expect(
+            evaluator.evaluate(
+                processes: zoomMic,
+                calendarMeetings: [calendarEvent],
+                config: config,
+                ownPID: 1,
+                now: t0.addingTimeInterval(100)
+            ) == nil
+        )
+        // Own PID is always ignored
+        let ownProcess = [
+            ActiveAudioProcess(pid: 999, bundleID: "us.zoom.xos", isRunningInput: true, isRunningOutput: true)
+        ]
+        #expect(evaluator.evaluate(processes: ownProcess, calendarMeetings: [], config: config, ownPID: 999, now: t0.addingTimeInterval(1000)) == nil)
+    }
+
+    @Test("AudioLevelMeter and PCMBufferConverter process PCM buffers accurately")
+    func audioMeterAndConverter() throws {
+        let srcFormat = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+        let dstFormat = try #require(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: false))
+
+        let silentBuffer = try #require(AVAudioPCMBuffer(pcmFormat: srcFormat, frameCapacity: 4800))
+        silentBuffer.frameLength = 4800
+        #expect(AudioLevelMeter.normalizedLevel(from: silentBuffer) == 0)
+
+        let toneBuffer = try #require(AVAudioPCMBuffer(pcmFormat: srcFormat, frameCapacity: 4800))
+        toneBuffer.frameLength = 4800
+        let channels = try #require(toneBuffer.floatChannelData)
+        for i in 0..<4800 {
+            let sample = sin(2.0 * Float.pi * 440.0 * Float(i) / 48_000.0) * 0.25
+            channels[0][i] = sample
+            channels[1][i] = sample
+        }
+        let level = AudioLevelMeter.normalizedLevel(from: toneBuffer)
+        #expect(level > 0.3 && level <= 1.0)
+
+        let converter = PCMBufferConverter(targetFormat: dstFormat)
+        let converted1 = try converter.convert(toneBuffer)
+        let converted2 = try converter.convert(toneBuffer)
+        #expect(converted1.format == dstFormat)
+        #expect(converted2.format == dstFormat)
+        // 4800 frames @ 48kHz = 0.1s -> 1600 frames @ 16kHz per buffer (first chunk has resampler priming latency)
+        #expect(converted1.frameLength > 1000)
+        #expect(converted2.frameLength >= 1500 && converted2.frameLength <= 1700)
+        #expect(AudioLevelMeter.normalizedLevel(from: converted2) > 0.3)
+    }
+
+    @Test("Multi-speaker Markdown, SpeakerAlignment, and VoiceprintStore work end-to-end")
+    func speakerDiarizationSupport() throws {
+        // 1. Multi-speaker Markdown round-trip
+        let start = Date(timeIntervalSince1970: 1_766_070_000)
+        let record = MeetingRecord(
+            title: "Architecture Chat",
+            startedAt: start,
+            segments: [
+                TranscriptSegment(speaker: .you, text: "Let's walk through the rollout.", startOffset: 2, endOffset: 5),
+                TranscriptSegment(speaker: .others, speakerID: "1", speakerName: "Alex Chen", text: "I can own the CoreML integration.", startOffset: 6, endOffset: 10),
+                TranscriptSegment(speaker: .others, speakerID: "2", speakerName: "Speaker 2", text: "Sounds good to me.", startOffset: 11, endOffset: 13)
+            ]
+        )
+        let md = TranscriptStore.serializeMarkdown(record)
+        #expect(md.contains("- **[00:06] Alex Chen:** I can own the CoreML integration."))
+        #expect(md.contains("- **[00:11] Speaker 2:** Sounds good to me."))
+
+        let parsed = try #require(TranscriptStore.parseMarkdown(md))
+        #expect(parsed.segments.count == 3)
+        #expect(parsed.segments[0].speaker == .you)
+        #expect(parsed.segments[1].displaySpeakerName == "Alex Chen")
+        #expect(parsed.segments[2].displaySpeakerName == "Speaker 2")
+
+        // 2. SpeakerAlignment overlap & nearest fallback
+        let spans = [
+            DiarizedSpan(speakerID: "spk-1", displayName: "Alex Chen", startOffset: 5.0, endOffset: 9.5),
+            DiarizedSpan(speakerID: "spk-2", displayName: "Speaker 2", startOffset: 10.5, endOffset: 14.0)
+        ]
+        let overlapMatch = try #require(SpeakerAlignment.match(startOffset: 6.0, endOffset: 8.5, spans: spans))
+        #expect(overlapMatch.displayName == "Alex Chen")
+        let nearMatch = try #require(SpeakerAlignment.match(startOffset: 9.8, endOffset: 10.2, spans: spans))
+        #expect(nearMatch.displayName == "Alex Chen" || nearMatch.displayName == "Speaker 2")
+
+        // 3. VoiceprintStore save, blend, load, delete
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("oatnote-vp-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let vpStore = VoiceprintStore(directory: tempDir)
+        var embA = [Float](repeating: 0, count: 256)
+        embA[0] = 1.0
+        try vpStore.upsert(name: "Alex Chen", embedding: embA, duration: 4.0)
+        #expect(vpStore.loadAll().count == 1)
+        #expect(vpStore.loadAll().first?.name == "Alex Chen")
+
+        var embB = [Float](repeating: 0, count: 256)
+        embB[0] = 0.9
+        embB[1] = 0.1
+        let blended = try vpStore.upsert(name: "Alex Chen", embedding: embB, duration: 3.0)
+        #expect(vpStore.loadAll().count == 1)
+        #expect(blended.sampleDurationSeconds == 7.0)
+
+        try vpStore.delete(id: blended.id)
+        #expect(vpStore.loadAll().isEmpty)
+    }
+
+    @Test("SherpaNeuralDiarizer loads Reverb v1 and WeSpeaker ResNet152-LM and extracts 256D neural embeddings")
+    func sherpaNeuralDiarizerLoadsAndExtracts() throws {
+        #expect(SherpaNeuralDiarizer.isInstalled)
+        let neural = try #require(SherpaNeuralDiarizer())
+        #expect(neural.embeddingDimension == 256)
+
+        // Generate 1.5s synthetic speech-like harmonic waveform at 16 kHz and verify neural embedding output
+        let sampleCount = 24_000
+        let samples: [Float] = (0..<sampleCount).map { i in
+            let t = Float(i) / 16_000.0
+            return 0.25 * sin(2 * .pi * 140 * t) + 0.15 * sin(2 * .pi * 280 * t) + 0.10 * sin(2 * .pi * 700 * t)
+        }
+        let embedding = try #require(neural.extractEmbedding(from: samples))
+        #expect(embedding.count == 256)
+        let norm = sqrt(embedding.reduce(0) { $0 + $1 * $1 })
+        #expect(norm > 0.99 && norm < 1.01)
+    }
+}

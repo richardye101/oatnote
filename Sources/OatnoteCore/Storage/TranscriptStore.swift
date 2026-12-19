@@ -1,0 +1,331 @@
+import Foundation
+
+/// Persists meeting notes and transcripts as plain Markdown files with YAML frontmatter.
+/// Everything stays strictly on disk in the user's chosen directory (default: ~/Documents/Oatnote).
+public final class TranscriptStore: @unchecked Sendable {
+    public static var defaultDirectory: URL {
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents", isDirectory: true)
+        return documents.appendingPathComponent("Oatnote", isDirectory: true)
+    }
+
+    private let lock = NSLock()
+    private var _directory: URL
+
+    public var directory: URL {
+        lock.withLock { _directory }
+    }
+
+    public init(directory: URL = TranscriptStore.defaultDirectory) {
+        self._directory = directory
+    }
+
+    public func setDirectory(_ url: URL) throws {
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        lock.withLock { _directory = url }
+    }
+
+    public func ensureDirectoryExists() throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    /// Saves or updates a meeting record on disk as a Markdown file and returns the file URL.
+    @discardableResult
+    public func save(_ record: MeetingRecord) throws -> URL {
+        try ensureDirectoryExists()
+        let destinationURL: URL
+        if let existing = record.fileURL {
+            destinationURL = existing
+        } else {
+            destinationURL = makeUniqueFileURL(for: record)
+        }
+
+        let markdown = Self.serializeMarkdown(record)
+        try markdown.write(to: destinationURL, atomically: true, encoding: .utf8)
+        return destinationURL
+    }
+
+    /// Loads all saved Markdown meeting files from the configured directory, newest first.
+    public func loadAll() throws -> [MeetingRecord] {
+        try ensureDirectoryExists()
+        let contents = try FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        )
+
+        var records: [MeetingRecord] = []
+        for url in contents where url.pathExtension.lowercased() == "md" {
+            if let text = try? String(contentsOf: url, encoding: .utf8),
+               let record = Self.parseMarkdown(text, fileURL: url) {
+                records.append(record)
+            }
+        }
+
+        return records.sorted { $0.startedAt > $1.startedAt }
+    }
+
+    public func delete(_ record: MeetingRecord) throws {
+        guard let url = record.fileURL else { return }
+        if FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+        }
+    }
+
+    public func makeUniqueFileURL(for record: MeetingRecord) -> URL {
+        let baseName = Self.makeFilenameStem(title: record.title, date: record.startedAt)
+        var candidate = directory.appendingPathComponent("\(baseName).md")
+        var suffix = 2
+        while FileManager.default.fileExists(atPath: candidate.path) {
+            candidate = directory.appendingPathComponent("\(baseName)-\(suffix).md")
+            suffix += 1
+        }
+        return candidate
+    }
+
+    public static func makeFilenameStem(title: String, date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd_HH-mm"
+        let datePrefix = formatter.string(from: date)
+        let slug = slugify(title)
+        return slug.isEmpty ? "\(datePrefix)_meeting" : "\(datePrefix)_\(slug)"
+    }
+
+    public static func slugify(_ raw: String) -> String {
+        let lowered = raw.lowercased()
+        let allowed = lowered.unicodeScalars.map { scalar -> Character in
+            if CharacterSet.alphanumerics.contains(scalar) {
+                return Character(scalar)
+            }
+            return "-"
+        }
+        let collapsed = String(allowed)
+            .split(separator: "-", omittingEmptySubsequences: true)
+            .joined(separator: "-")
+        if collapsed.count <= 48 {
+            return collapsed
+        }
+        return String(collapsed.prefix(48)).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+    }
+
+    // MARK: - Markdown Serialization & Parsing
+
+    public static func serializeMarkdown(_ record: MeetingRecord) -> String {
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+
+        var lines: [String] = []
+        lines.append("---")
+        lines.append("id: \(record.id.uuidString)")
+        lines.append("title: \(yamlQuote(record.title))")
+        lines.append("started_at: \(iso.string(from: record.startedAt))")
+        if let endedAt = record.endedAt {
+            lines.append("ended_at: \(iso.string(from: endedAt))")
+        }
+        lines.append("duration_seconds: \(Int(record.durationSeconds.rounded()))")
+        if let app = record.detectedApp, !app.isEmpty {
+            lines.append("detected_app: \(yamlQuote(app))")
+        }
+        if let calTitle = record.calendarEventTitle, !calTitle.isEmpty {
+            lines.append("calendar_event: \(yamlQuote(calTitle))")
+        }
+        if let meetingURL = record.meetingURL, !meetingURL.isEmpty {
+            lines.append("meeting_url: \(yamlQuote(meetingURL))")
+        }
+        if record.isUnread {
+            lines.append("unread: true")
+        }
+        if !record.attendees.isEmpty {
+            lines.append("attendees:")
+            for attendee in record.attendees {
+                lines.append("  - \(yamlQuote(attendee))")
+            }
+        }
+        lines.append("---")
+        lines.append("")
+        lines.append("# \(record.title)")
+        lines.append("")
+        lines.append("## Notes")
+        lines.append("")
+        let trimmedNotes = record.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        lines.append(trimmedNotes.isEmpty ? "_No notes taken._" : trimmedNotes)
+        lines.append("")
+        lines.append("## Transcript")
+        lines.append("")
+
+        let ordered = record.chronologicalSegments
+        if ordered.isEmpty {
+            lines.append("_No transcript captured yet._")
+        } else {
+            for segment in ordered {
+                let cleanText = segment.text
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cleanText.isEmpty else { continue }
+                lines.append("- **[\(segment.formattedOffset)] \(segment.displaySpeakerName):** \(cleanText)")
+            }
+        }
+        lines.append("")
+        return lines.joined(separator: "\n")
+    }
+
+    public static func parseMarkdown(_ text: String, fileURL: URL? = nil) -> MeetingRecord? {
+        var frontmatter: [String: String] = [:]
+        var attendees: [String] = []
+        var body = text
+
+        if text.hasPrefix("---\n") {
+            let afterOpen = text.dropFirst(4)
+            if let closeRange = afterOpen.range(of: "\n---\n") {
+                let yamlBlock = String(afterOpen[..<closeRange.lowerBound])
+                body = String(afterOpen[closeRange.upperBound...])
+                var inAttendees = false
+                for rawLine in yamlBlock.components(separatedBy: .newlines) {
+                    if inAttendees && rawLine.hasPrefix("  - ") {
+                        attendees.append(yamlUnquote(String(rawLine.dropFirst(4))))
+                        continue
+                    } else if !rawLine.hasPrefix("  ") {
+                        inAttendees = false
+                    }
+                    guard let colon = rawLine.firstIndex(of: ":") else { continue }
+                    let key = String(rawLine[..<colon]).trimmingCharacters(in: .whitespaces)
+                    let value = String(rawLine[rawLine.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+                    if key == "attendees" {
+                        inAttendees = true
+                    } else {
+                        frontmatter[key] = yamlUnquote(value)
+                    }
+                }
+            }
+        }
+
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+
+        let id = frontmatter["id"].flatMap(UUID.init(uuidString:)) ?? UUID()
+        let fallbackTitle = fileURL?.deletingPathExtension().lastPathComponent ?? "Untitled meeting"
+        let title = frontmatter["title"] ?? fallbackTitle
+        let startedAt = frontmatter["started_at"].flatMap { iso.date(from: $0) }
+            ?? (try? fileURL?.resourceValues(forKeys: [.creationDateKey]).creationDate)
+            ?? Date()
+        let endedAt = frontmatter["ended_at"].flatMap { iso.date(from: $0) }
+        let durationSeconds = frontmatter["duration_seconds"].flatMap(Double.init) ?? 0
+
+        let notesSection = extractNotesSection(from: body)
+        let notes = (notesSection == "_No notes taken._") ? "" : notesSection
+
+        let transcriptSection = extractTranscriptSection(from: body)
+        let segments = parseTranscriptLines(transcriptSection, meetingStart: startedAt)
+
+        let isUnread = frontmatter["unread"]?.lowercased() == "true"
+
+        return MeetingRecord(
+            id: id,
+            title: title,
+            startedAt: startedAt,
+            endedAt: endedAt,
+            durationSeconds: durationSeconds,
+            notes: notes,
+            segments: segments,
+            detectedApp: frontmatter["detected_app"],
+            calendarEventTitle: frontmatter["calendar_event"],
+            attendees: attendees,
+            meetingURL: frontmatter["meeting_url"],
+            isUnread: isUnread,
+            fileURL: fileURL
+        )
+    }
+
+    private static func extractNotesSection(from body: String) -> String {
+        let marker = "## Notes"
+        guard let startRange = body.range(of: marker) else { return "" }
+        let afterHeading = body[startRange.upperBound...]
+        // Split specifically on the last `## Transcript` delimiter so `## ` subheadings
+        // written inside the user's Markdown notes are preserved intact.
+        let remainder: Substring
+        if let transcriptRange = afterHeading.range(of: "\n## Transcript", options: .backwards) {
+            remainder = afterHeading[..<transcriptRange.lowerBound]
+        } else {
+            remainder = afterHeading
+        }
+        return remainder.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func extractTranscriptSection(from body: String) -> String {
+        let marker = "\n## Transcript"
+        if let startRange = body.range(of: marker, options: .backwards) {
+            return body[startRange.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let fallback = body.range(of: "## Transcript", options: .backwards) {
+            return body[fallback.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return ""
+    }
+
+    private static func parseTranscriptLines(_ section: String, meetingStart: Date) -> [TranscriptSegment] {
+        guard !section.isEmpty, section != "_No transcript captured yet._" else { return [] }
+        // Matches: - **[00:14] You:** Hello everyone  or  - **[00:19] Speaker 1:** Sounds good  or  - **[00:25] Alex:** Agreed
+        let pattern = #"^- \*\*\[([0-9:]+)\]\s+(.+?):\*\*\s+(.+)$"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+
+        var results: [TranscriptSegment] = []
+        for line in section.components(separatedBy: .newlines) {
+            let nsLine = line as NSString
+            let fullRange = NSRange(location: 0, length: nsLine.length)
+            guard let match = regex.firstMatch(in: line, range: fullRange), match.numberOfRanges == 4 else {
+                continue
+            }
+            let timeString = nsLine.substring(with: match.range(at: 1))
+            let speakerLabel = nsLine.substring(with: match.range(at: 2)).trimmingCharacters(in: .whitespaces)
+            let text = nsLine.substring(with: match.range(at: 3)).trimmingCharacters(in: .whitespaces)
+            let offset = parseDuration(timeString)
+            let isYou = speakerLabel == TranscriptTrack.you.rawValue
+            let speaker: TranscriptTrack = isYou ? .you : .others
+            let customName: String? = (isYou || speakerLabel == TranscriptTrack.others.rawValue) ? nil : speakerLabel
+            results.append(
+                TranscriptSegment(
+                    speaker: speaker,
+                    speakerID: isYou ? nil : speakerLabel,
+                    speakerName: customName,
+                    text: text,
+                    startOffset: offset,
+                    endOffset: offset,
+                    timestamp: meetingStart.addingTimeInterval(offset)
+                )
+            )
+        }
+        return results
+    }
+
+    private static func parseDuration(_ string: String) -> TimeInterval {
+        let parts = string.split(separator: ":").compactMap { Double($0) }
+        switch parts.count {
+        case 2:
+            return parts[0] * 60 + parts[1]
+        case 3:
+            return parts[0] * 3600 + parts[1] * 60 + parts[2]
+        default:
+            return 0
+        }
+    }
+
+    private static func yamlQuote(_ value: String) -> String {
+        let escaped = value
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\n", with: " ")
+        return "\"\(escaped)\""
+    }
+
+    private static func yamlUnquote(_ value: String) -> String {
+        var trimmed = value.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("\"") && trimmed.hasSuffix("\"") && trimmed.count >= 2 {
+            trimmed = String(trimmed.dropFirst().dropLast())
+            trimmed = trimmed
+                .replacingOccurrences(of: "\\\"", with: "\"")
+                .replacingOccurrences(of: "\\\\", with: "\\")
+        }
+        return trimmed
+    }
+}
