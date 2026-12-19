@@ -30,6 +30,19 @@ if [[ -f "$ROOT_DIR/Resources/AppIcon.icns" ]]; then
   cp "$ROOT_DIR/Resources/AppIcon.icns" "$BUNDLE_DIR/Contents/Resources/AppIcon.icns"
 fi
 
+# Bundle local neural diarization ONNX models so Oatnote.app is 100% self-contained
+MODEL_SRC="$HOME/Library/Application Support/Oatnote/Models"
+SEG_SRC="$MODEL_SRC/sherpa-onnx-reverb-diarization-v1/model.onnx"
+EMB_SRC="$MODEL_SRC/wespeaker_en_voxceleb_resnet152_LM.onnx"
+if [[ -f "$SEG_SRC" && -f "$EMB_SRC" ]]; then
+  mkdir -p "$BUNDLE_DIR/Contents/Resources/Models/sherpa-onnx-reverb-diarization-v1"
+  cp "$SEG_SRC" "$BUNDLE_DIR/Contents/Resources/Models/sherpa-onnx-reverb-diarization-v1/model.onnx"
+  cp "$EMB_SRC" "$BUNDLE_DIR/Contents/Resources/Models/wespeaker_en_voxceleb_resnet152_LM.onnx"
+  if [[ -f "$MODEL_SRC/sherpa-onnx-reverb-diarization-v1/LICENSE" ]]; then
+    cp "$MODEL_SRC/sherpa-onnx-reverb-diarization-v1/LICENSE" "$BUNDLE_DIR/Contents/Resources/Models/sherpa-onnx-reverb-diarization-v1/LICENSE"
+  fi
+fi
+
 cat > "$BUNDLE_DIR/Contents/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -52,9 +65,9 @@ cat > "$BUNDLE_DIR/Contents/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>0.1.1</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>LSMinimumSystemVersion</key>
     <string>26.0</string>
     <key>LSUIElement</key>

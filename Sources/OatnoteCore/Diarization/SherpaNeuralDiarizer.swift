@@ -14,11 +14,25 @@ public struct NeuralDiarizationSegment: Sendable {
 public final class SherpaNeuralDiarizer: @unchecked Sendable {
     private let logger = Logger(subsystem: "com.oatnote.app", category: "SherpaNeuralDiarizer")
 
-    public static var modelsDirectory: URL {
+    public static var appSupportModelsDirectory: URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent("Library/Application Support", isDirectory: true)
         return appSupport.appendingPathComponent("Oatnote/Models", isDirectory: true)
+    }
+
+    public static var bundledModelsDirectory: URL? {
+        Bundle.main.resourceURL?.appendingPathComponent("Models", isDirectory: true)
+    }
+
+    /// Prefers ONNX models bundled inside `Oatnote.app/Contents/Resources/Models/` so distributed
+    /// app builds work immediately with zero setup, falling back to Application Support for dev/tests.
+    public static var modelsDirectory: URL {
+        if let bundled = bundledModelsDirectory,
+           hasRequiredModels(in: bundled) {
+            return bundled
+        }
+        return appSupportModelsDirectory
     }
 
     public static var segmentationModelURL: URL {
@@ -32,8 +46,16 @@ public final class SherpaNeuralDiarizer: @unchecked Sendable {
     }
 
     public static var isInstalled: Bool {
-        FileManager.default.fileExists(atPath: segmentationModelURL.path)
-            && FileManager.default.fileExists(atPath: embeddingModelURL.path)
+        hasRequiredModels(in: modelsDirectory)
+    }
+
+    private static func hasRequiredModels(in directory: URL) -> Bool {
+        let seg = directory
+            .appendingPathComponent("sherpa-onnx-reverb-diarization-v1", isDirectory: true)
+            .appendingPathComponent("model.onnx")
+        let emb = directory.appendingPathComponent("wespeaker_en_voxceleb_resnet152_LM.onnx")
+        return FileManager.default.fileExists(atPath: seg.path)
+            && FileManager.default.fileExists(atPath: emb.path)
     }
 
     private let diarizerPtr: OpaquePointer
