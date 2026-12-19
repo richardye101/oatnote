@@ -7,6 +7,17 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: ZDS.Space.xl) {
+                settingsSection("General") {
+                    settingsToggleRow(
+                        title: "Launch at login",
+                        detail: "Start Oatnote automatically in your menu bar when you sign in to your Mac",
+                        isOn: Binding(
+                            get: { appState.launchAtLogin },
+                            set: { appState.setLaunchAtLogin($0) }
+                        )
+                    )
+                }
+
                 settingsSection("Meeting detection") {
                     settingsToggleRow(
                         title: "Detect active call apps",

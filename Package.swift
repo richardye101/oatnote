@@ -33,6 +33,7 @@ let package = Package(
             dependencies: ["OatnoteCore"],
             linkerSettings: [
                 .linkedFramework("AppKit"),
+                .linkedFramework("ServiceManagement"),
                 .linkedFramework("SwiftUI")
             ]
         ),

@@ -3,6 +3,7 @@ import Foundation
 import OatnoteCore
 import Observation
 import OSLog
+import ServiceManagement
 
 public enum FloatingWindowMode: Equatable {
     case hidden
@@ -65,8 +66,9 @@ public final class AppState {
     public var warningMessage: String?
     public var errorMessage: String?
 
-    // Permissions
+    // Permissions & login item
     public var hasMicrophonePermission = MicrophoneCapture.hasPermission
+    public var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled)
 
     // User settings
     public var storageDirectory: URL {
@@ -654,6 +656,23 @@ public final class AppState {
 
     public func refreshPermissions() {
         hasMicrophonePermission = MicrophoneCapture.hasPermission
+        launchAtLogin = (SMAppService.mainApp.status == .enabled)
+    }
+
+    public func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            launchAtLogin = (SMAppService.mainApp.status == .enabled)
+            errorMessage = nil
+        } catch {
+            launchAtLogin = (SMAppService.mainApp.status == .enabled)
+            errorMessage = "Could not update Launch at login: \(error.localizedDescription)"
+            logger.error("Launch at login update failed: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     public func requestMicrophonePermission() {
