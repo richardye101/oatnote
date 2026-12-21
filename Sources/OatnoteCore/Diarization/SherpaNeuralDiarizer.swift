@@ -90,11 +90,11 @@ public final class SherpaNeuralDiarizer: @unchecked Sendable {
                     sdConfig.embedding.provider = providerCStr
 
                     sdConfig.clustering.num_clusters = -1
-                    sdConfig.clustering.threshold = 0.5
+                    sdConfig.clustering.threshold = 0.65
                     sdConfig.clustering.compute_confidence = 0
 
-                    sdConfig.min_duration_on = 0.35
-                    sdConfig.min_duration_off = 0.4
+                    sdConfig.min_duration_on = 0.6
+                    sdConfig.min_duration_off = 0.5
 
                     createdDiarizer = SherpaOnnxCreateOfflineSpeakerDiarization(&sdConfig)
 
@@ -151,7 +151,7 @@ public final class SherpaNeuralDiarizer: @unchecked Sendable {
             let seg = segPtr[i]
             let startIdx = max(0, Int(Double(seg.start) * Double(sampleRate)))
             let endIdx = min(samples.count, Int(Double(seg.end) * Double(sampleRate)))
-            guard endIdx - startIdx >= Int(Double(sampleRate) * 0.35) else { continue }
+            guard endIdx - startIdx >= Int(Double(sampleRate) * 0.5) else { continue }
 
             let slice = Array(samples[startIdx..<endIdx])
             if let embedding = extractEmbedding(from: slice, sampleRate: sampleRate) {

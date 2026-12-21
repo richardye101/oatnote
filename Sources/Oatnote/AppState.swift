@@ -557,23 +557,37 @@ public final class AppState {
         }
     }
 
-    public func renameSpeaker(in record: MeetingRecord, groupKey: String, to newName: String, rememberVoice: Bool) {
+    public func renameSpeaker(
+        inMeetingID meetingID: UUID,
+        groupKey: String,
+        to newName: String,
+        rememberVoice: Bool
+    ) {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty,
+              var latest = savedMeetings.first(where: { $0.id == meetingID }) else { return }
 
-        var updated = record
-        for i in updated.segments.indices {
-            if updated.segments[i].speakerGroupKey == groupKey || updated.segments[i].displaySpeakerName == groupKey {
-                updated.segments[i].speakerName = trimmed
+        for i in latest.segments.indices {
+            if latest.segments[i].speakerGroupKey == groupKey || latest.segments[i].displaySpeakerName == groupKey {
+                latest.segments[i].speakerName = trimmed
+                latest.segments[i].speakerID = trimmed
             }
         }
-        saveEditedMeeting(updated)
+        saveEditedMeeting(latest)
 
-        if rememberVoice, let vec = cachedEmbeddingsByMeeting[record.id]?[groupKey] {
+        if rememberVoice, let vec = cachedEmbeddingsByMeeting[meetingID]?[groupKey] {
             _ = try? voiceprintStore.upsert(name: trimmed, embedding: vec)
-            cachedEmbeddingsByMeeting[record.id]?[trimmed] = vec
+            cachedEmbeddingsByMeeting[meetingID]?[trimmed] = vec
             reloadVoiceprints()
         }
+    }
+
+    public func updateTitleAndNotes(forMeetingID meetingID: UUID, title: String, notes: String) {
+        guard var latest = savedMeetings.first(where: { $0.id == meetingID }) else { return }
+        guard latest.title != title || latest.notes != notes else { return }
+        latest.title = title
+        latest.notes = notes
+        saveEditedMeeting(latest)
     }
 
     // MARK: - Storage & Library

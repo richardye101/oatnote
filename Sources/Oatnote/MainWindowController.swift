@@ -34,6 +34,28 @@ final class MainWindowController: NSObject, NSWindowDelegate {
                 }
             }
         }
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                // Show the floating bubble whenever you switch away to another app,
+                // even if the main Oatnote window is still open in the background.
+                self?.appState.isMainWindowVisible = false
+            }
+        }
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                if let win = self?.window, win.isVisible && !win.isMiniaturized {
+                    self?.appState.isMainWindowVisible = true
+                }
+            }
+        }
     }
 
     func show() {

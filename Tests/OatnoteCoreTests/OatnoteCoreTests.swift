@@ -263,4 +263,47 @@ struct OatnoteCoreTests {
         let norm = sqrt(embedding.reduce(0) { $0 + $1 * $1 })
         #expect(norm > 0.99 && norm < 1.01)
     }
+
+    @Test("SpeakerClusterEngine avoids creating phantom speakers on short clips and consolidates drifted clusters")
+    func speakerClusterAntiOverSegmentation() {
+        var engine = SpeakerClusterEngine()
+
+        func unitVec(_ index: Int, dim: Int = 256) -> [Float] {
+            var v = [Float](repeating: 0, count: dim)
+            v[index] = 1.0
+            return v
+        }
+
+        // First long clip creates Speaker 1
+        let spk1 = engine.assign(embedding: unitVec(0), duration: 2.5)
+        #expect(spk1?.name == "Speaker 1")
+        #expect(engine.clusters.count == 1)
+
+        // A short 0.8s clip with an orthogonal noisy embedding must NOT spawn Speaker 2
+        let shortResult = engine.assign(embedding: unitVec(1), duration: 0.8, fallbackSpeaker: spk1)
+        #expect(shortResult?.name == "Speaker 1")
+        #expect(engine.clusters.count == 1)
+
+        // A genuine second speaker speaking for >= 1.6s creates Speaker 2
+        let spk2 = engine.assign(embedding: unitVec(1), duration: 2.4, fallbackSpeaker: spk1)
+        #expect(spk2?.name == "Speaker 2")
+        #expect(engine.clusters.count == 2)
+
+        // Consolidating two drifted clusters merges the smaller one into the larger one
+        var drifted = [Float](repeating: 0, count: 256)
+        drifted[0] = 0.85
+        drifted[2] = 0.5267
+        engine.clusters.append(
+            SpeakerClusterEngine.Cluster(
+                id: "speaker-3",
+                name: "Speaker 3",
+                embedding: VoiceprintStore.l2Normalize(drifted),
+                isPermanent: false,
+                sampleCount: 1
+            )
+        )
+        let remapped = engine.consolidateSimilarClusters()
+        #expect(remapped["speaker-3"]?.id == "speaker-1")
+        #expect(engine.clusters.count == 2)
+    }
 }

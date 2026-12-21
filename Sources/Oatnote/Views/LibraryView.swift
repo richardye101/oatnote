@@ -458,7 +458,7 @@ private struct MeetingDetailView: View {
     let appState: AppState
     let record: MeetingRecord
 
-    @State private var loadedRecord: MeetingRecord?
+    @State private var loadedRecordID: UUID?
     @State private var editedTitle: String = ""
     @State private var editedNotes: String = ""
     @State private var copiedConfirmation = false
@@ -597,7 +597,12 @@ private struct MeetingDetailView: View {
                                     ),
                                     onRenameSpeaker: { key, newName, remember in
                                         flushPendingSave()
-                                        appState.renameSpeaker(in: updatedRecord, groupKey: key, to: newName, rememberVoice: remember)
+                                        appState.renameSpeaker(
+                                            inMeetingID: record.id,
+                                            groupKey: key,
+                                            to: newName,
+                                            rememberVoice: remember
+                                        )
                                     }
                                 )
                             }
@@ -636,7 +641,7 @@ private struct MeetingDetailView: View {
     }
 
     private var updatedRecord: MeetingRecord {
-        var copy = loadedRecord ?? record
+        var copy = record
         copy.title = editedTitle
         copy.notes = editedNotes
         return copy
@@ -646,22 +651,23 @@ private struct MeetingDetailView: View {
         pendingSaveTask?.cancel()
         pendingSaveTask = nil
         saveIndicator = nil
-        loadedRecord = target
+        loadedRecordID = target.id
         editedTitle = target.title
         editedNotes = target.notes
     }
 
     private func scheduleAutoSave() {
-        guard let base = loadedRecord, base.id == record.id else { return }
-        guard editedTitle != base.title || editedNotes != base.notes else { return }
+        guard loadedRecordID == record.id else { return }
+        guard editedTitle != record.title || editedNotes != record.notes else { return }
         pendingSaveTask?.cancel()
         saveIndicator = "Saving..."
-        let snapshot = updatedRecord
+        let targetID = record.id
+        let titleToSave = editedTitle
+        let notesToSave = editedNotes
         pendingSaveTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(450))
             guard !Task.isCancelled else { return }
-            appState.saveEditedMeeting(snapshot)
-            loadedRecord = snapshot
+            appState.updateTitleAndNotes(forMeetingID: targetID, title: titleToSave, notes: notesToSave)
             saveIndicator = "Saved"
             try? await Task.sleep(for: .seconds(1.5))
             if !Task.isCancelled && saveIndicator == "Saved" {
@@ -673,13 +679,7 @@ private struct MeetingDetailView: View {
     private func flushPendingSave() {
         pendingSaveTask?.cancel()
         pendingSaveTask = nil
-        guard let base = loadedRecord else { return }
-        if editedTitle != base.title || editedNotes != base.notes {
-            var snapshot = base
-            snapshot.title = editedTitle
-            snapshot.notes = editedNotes
-            appState.saveEditedMeeting(snapshot)
-            loadedRecord = snapshot
-        }
+        guard let targetID = loadedRecordID else { return }
+        appState.updateTitleAndNotes(forMeetingID: targetID, title: editedTitle, notes: editedNotes)
     }
 }

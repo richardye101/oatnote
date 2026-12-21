@@ -85,7 +85,7 @@ struct SettingsView: View {
                                     "Reveal file",
                                     systemImage: "folder",
                                     variant: .ghost,
-                                    helpText: "Show .voiceprints.json in Finder"
+                                    helpText: "Show voiceprints.json in Finder"
                                 ) {
                                     appState.revealInFinder(appState.voiceprintStore.fileURL)
                                 }

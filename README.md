@@ -34,7 +34,7 @@ Oatnote is a native macOS menu bar app for local meeting notes and transcripts. 
 ### Where files are stored
 
 - **Transcripts and notes:** `~/Documents/Oatnote/YYYY-MM-DD_HH-mm_<title>.md` (or your custom folder from Settings). Each file contains YAML frontmatter (`id`, `title`, `started_at`, `ended_at`, `duration_seconds`, `detected_app`, `unread`), a `## Notes` section, and a `## Transcript` section.
-- **Remembered voiceprints:** `~/Documents/Oatnote/.voiceprints.json` (hidden in Finder unless you press `Cmd+Shift+.`, or click **Reveal file** in **Settings > Speaker recognition**). Stores speaker names and 256-float embeddings only, never raw audio.
+- **Remembered voiceprints:** `~/Documents/Oatnote/voiceprints.json` (or click **Reveal file** in **Settings > Speaker recognition**). Stores speaker names and 256-float embeddings only, never raw audio.
 - **Neural diarization models:** Bundled directly inside `Oatnote.app/Contents/Resources/Models/` in release builds (so downloaded releases run immediately with zero setup), with `~/Library/Application Support/Oatnote/Models/` used during local development and tests.
 
 ## Development

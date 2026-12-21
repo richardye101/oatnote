@@ -29,6 +29,10 @@ public final class VoiceprintStore: @unchecked Sendable {
     private var _directory: URL
 
     public var fileURL: URL {
+        lock.withLock { _directory.appendingPathComponent("voiceprints.json") }
+    }
+
+    private var legacyFileURL: URL {
         lock.withLock { _directory.appendingPathComponent(".voiceprints.json") }
     }
 
@@ -42,6 +46,12 @@ public final class VoiceprintStore: @unchecked Sendable {
 
     public func loadAll(matchingDimension dimension: Int? = nil) -> [SavedVoiceprint] {
         let url = fileURL
+        let legacyURL = legacyFileURL
+        // Automatically migrate legacy hidden .voiceprints.json if present
+        if !FileManager.default.fileExists(atPath: url.path),
+           FileManager.default.fileExists(atPath: legacyURL.path) {
+            try? FileManager.default.moveItem(at: legacyURL, to: url)
+        }
         guard let data = try? Data(contentsOf: url),
               let decoded = try? JSONDecoder().decode([SavedVoiceprint].self, from: data) else {
             return []
