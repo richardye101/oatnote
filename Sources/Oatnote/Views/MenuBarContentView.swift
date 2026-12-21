@@ -48,6 +48,16 @@ struct MenuBarContentView: View {
             appState.openTranscriptsFolder()
         }
 
+        if let release = appState.availableUpdate {
+            Button("Update to \(release.tagName)...") {
+                appState.installAvailableUpdate()
+            }
+        } else {
+            Button("Check for Updates...") {
+                Task { await appState.checkForUpdates(userInitiated: true) }
+            }
+        }
+
         SettingsLink {
             Text("Settings...")
         }

@@ -267,7 +267,7 @@ struct TranscriptRowView: View {
             VStack(alignment: .leading, spacing: 4) {
                 if onRenameSpeaker != nil {
                     Button {
-                        draftName = segment.displaySpeakerName == "Others" ? "" : segment.displaySpeakerName
+                        draftName = ""
                         rememberVoice = canRememberVoice
                         showingRenamePopover = true
                     } label: {
@@ -328,60 +328,149 @@ private struct SpeakerRenamePopoverView: View {
     let suggestions: [String]
     let onSave: (String, Bool) -> Void
 
+    @State private var hoveredOption: String?
+    @State private var isHoveringCreate = false
+
+    private var trimmedQuery: String {
+        draftName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var filteredPeople: [String] {
+        guard !trimmedQuery.isEmpty else { return suggestions }
+        return suggestions.filter { $0.localizedCaseInsensitiveContains(trimmedQuery) }
+    }
+
+    private var hasExactMatch: Bool {
+        guard !trimmedQuery.isEmpty else { return true }
+        return suggestions.contains { $0.caseInsensitiveCompare(trimmedQuery) == .orderedSame }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: ZDS.Space.md) {
-            Text("Rename \(currentLabel)")
-                .font(.system(size: 13, weight: .semibold))
+        VStack(alignment: .leading, spacing: ZDS.Space.sm) {
+            Text("Assign \(currentLabel)")
+                .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(ZDS.textPrimary)
 
-            TextField("Speaker name", text: $draftName)
-                .textFieldStyle(.roundedBorder)
-                .onSubmit { submit() }
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(ZDS.textMuted)
+                TextField("Search or create person...", text: $draftName)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5))
+                    .onSubmit { submitPrimary() }
+                if !draftName.isEmpty {
+                    Button {
+                        draftName = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZDS.textDisabled)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: ZDS.Radius.md, style: .continuous)
+                    .fill(ZDS.surfaceBase)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: ZDS.Radius.md, style: .continuous)
+                    .strokeBorder(ZDS.borderDefault, lineWidth: 0.75)
+            )
 
-            if !suggestions.isEmpty {
-                VStack(alignment: .leading, spacing: ZDS.Space.xs) {
-                    Text("Suggestions")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(ZDS.textMuted)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: ZDS.Space.xs) {
-                            ForEach(suggestions, id: \.self) { item in
-                                ZDSButton(item, variant: .neutral) {
-                                    draftName = item
-                                    submit()
+            // Vertical filterable dropdown list of existing people + create option
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(filteredPeople, id: \.self) { person in
+                        let theme = ZDS.speakerTheme(for: person)
+                        Button {
+                            onSave(person, canRememberVoice && rememberVoice)
+                        } label: {
+                            HStack(spacing: ZDS.Space.sm) {
+                                Circle()
+                                    .fill(theme.foreground)
+                                    .frame(width: 7, height: 7)
+                                Text(person)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(ZDS.textPrimary)
+                                    .lineLimit(1)
+                                Spacer()
+                                if person.caseInsensitiveCompare(currentLabel) == .orderedSame {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(ZDS.actionPrimary)
                                 }
                             }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .background(
+                                RoundedRectangle(cornerRadius: ZDS.Radius.md, style: .continuous)
+                                    .fill(hoveredOption == person ? ZDS.surfaceHover : .clear)
+                            )
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .onHover { isOver in
+                            hoveredOption = isOver ? person : (hoveredOption == person ? nil : hoveredOption)
+                        }
+                    }
+
+                    if !trimmedQuery.isEmpty && !hasExactMatch {
+                        Button {
+                            onSave(trimmedQuery, canRememberVoice && rememberVoice)
+                        } label: {
+                            HStack(spacing: ZDS.Space.sm) {
+                                Image(systemName: "plus.circle.fill")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(ZDS.actionPrimary)
+                                Text("Create \"\(trimmedQuery)\"")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(ZDS.actionPrimaryText)
+                                    .lineLimit(1)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .background(
+                                RoundedRectangle(cornerRadius: ZDS.Radius.md, style: .continuous)
+                                    .fill(isHoveringCreate ? ZDS.actionPrimarySubtle : .clear)
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { isHoveringCreate = $0 }
                     }
                 }
             }
+            .frame(maxHeight: 168)
 
             if canRememberVoice {
+                Rectangle()
+                    .fill(ZDS.borderSubtle)
+                    .frame(height: 1)
                 Toggle("Remember voice for future meetings", isOn: $rememberVoice)
                     .font(.system(size: 11.5))
                     .foregroundStyle(ZDS.textSecondary)
                     .toggleStyle(.checkbox)
             }
-
-            HStack {
-                Spacer()
-                ZDSButton(
-                    "Rename",
-                    variant: .primary,
-                    isDisabled: draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ) {
-                    submit()
-                }
-            }
         }
-        .padding(ZDS.Space.lg)
-        .frame(width: 260)
+        .padding(ZDS.Space.md)
+        .frame(width: 248)
     }
 
-    private func submit() {
-        let trimmed = draftName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        onSave(trimmed, canRememberVoice && rememberVoice)
+    private func submitPrimary() {
+        guard !trimmedQuery.isEmpty else { return }
+        // If there is a single matching existing person (e.g. typing "Ha" -> "Hadi Atwi"), select them on Enter.
+        if let exact = suggestions.first(where: { $0.caseInsensitiveCompare(trimmedQuery) == .orderedSame }) {
+            onSave(exact, canRememberVoice && rememberVoice)
+        } else if filteredPeople.count == 1, let onlyMatch = filteredPeople.first {
+            onSave(onlyMatch, canRememberVoice && rememberVoice)
+        } else {
+            onSave(trimmedQuery, canRememberVoice && rememberVoice)
+        }
     }
 }
 

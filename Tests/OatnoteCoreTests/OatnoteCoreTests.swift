@@ -306,4 +306,35 @@ struct OatnoteCoreTests {
         #expect(remapped["speaker-3"]?.id == "speaker-1")
         #expect(engine.clusters.count == 2)
     }
+
+    @Test("SemanticVersion and UpdateChecker parse GitHub release metadata accurately")
+    func updateCheckerParsing() throws {
+        let v013 = try #require(SemanticVersion(parsing: "0.1.3"))
+        let v014 = try #require(SemanticVersion(parsing: "v0.1.4"))
+        let v020 = try #require(SemanticVersion(parsing: "v0.2.0-beta.1"))
+        #expect(v013 < v014)
+        #expect(v014 < v020)
+
+        let json = """
+        {
+          "tag_name": "v0.1.4",
+          "name": "Oatnote v0.1.4",
+          "body": "Auto-update checker and sticky Notes bar.",
+          "html_url": "https://github.com/richardye101/oatnote/releases/tag/v0.1.4",
+          "published_at": "2026-12-21T17:00:00Z",
+          "assets": [
+            {
+              "name": "Oatnote-v0.1.4-macOS-arm64.zip",
+              "url": "https://api.github.com/repos/richardye101/oatnote/releases/assets/12345",
+              "browser_download_url": "https://github.com/richardye101/oatnote/releases/download/v0.1.4/Oatnote-v0.1.4-macOS-arm64.zip"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+
+        let release = try #require(UpdateChecker.parseReleaseJSON(json))
+        #expect(release.version == v014)
+        #expect(release.zipAssetURL?.lastPathComponent == "Oatnote-v0.1.4-macOS-arm64.zip")
+        #expect(release.zipAssetAPIURL?.absoluteString.contains("/releases/assets/12345") == true)
+    }
 }

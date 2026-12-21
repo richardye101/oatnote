@@ -16,6 +16,38 @@ struct SettingsView: View {
                             set: { appState.setLaunchAtLogin($0) }
                         )
                     )
+                    settingsDivider
+                    HStack(spacing: ZDS.Space.md) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Oatnote v\(appState.currentVersionString)")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(ZDS.textPrimary)
+                            Text(appState.updateStatusMessage ?? "Checks github.com/richardye101/oatnote for new releases.")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(ZDS.textMuted)
+                                .lineLimit(2)
+                        }
+                        Spacer()
+                        if let release = appState.availableUpdate {
+                            ZDSButton(
+                                appState.isInstallingUpdate ? "Updating..." : "Update to \(release.tagName)",
+                                variant: .primary,
+                                isDisabled: appState.isInstallingUpdate
+                            ) {
+                                appState.installAvailableUpdate()
+                            }
+                        } else {
+                            ZDSButton(
+                                appState.isCheckingForUpdates ? "Checking..." : "Check now",
+                                variant: .neutral,
+                                isDisabled: appState.isCheckingForUpdates
+                            ) {
+                                Task { await appState.checkForUpdates(userInitiated: true) }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, ZDS.Space.lg)
+                    .padding(.vertical, ZDS.Space.md)
                 }
 
                 settingsSection("Meeting detection") {

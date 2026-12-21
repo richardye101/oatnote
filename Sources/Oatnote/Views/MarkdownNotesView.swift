@@ -8,36 +8,44 @@ struct MarkdownNotesView: View {
     @Binding var text: String
     var placeholder: String = "Write notes..."
     var minHeight: CGFloat = 120
+    var showHeader: Bool = true
     var showModeToggle: Bool = true
     var isSavingIndicator: String? = nil
+    var externalPreviewBinding: Binding<Bool>? = nil
 
-    @State private var isPreview = false
+    @State private var localIsPreview = false
+
+    private var isPreview: Bool {
+        externalPreviewBinding?.wrappedValue ?? localIsPreview
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 10) {
-                Text("Notes")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(ZDS.textMuted)
+            if showHeader {
+                HStack(alignment: .center, spacing: 10) {
+                    Text("Notes")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(ZDS.textMuted)
 
-                if let status = isSavingIndicator {
-                    Text(status)
-                        .font(.system(size: 11))
-                        .foregroundStyle(ZDS.textDisabled)
-                        .transition(.opacity)
-                }
-
-                Spacer()
-
-                if showModeToggle && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Picker("", selection: $isPreview) {
-                        Text("Write").tag(false)
-                        Text("Preview").tag(true)
+                    if let status = isSavingIndicator {
+                        Text(status)
+                            .font(.system(size: 11))
+                            .foregroundStyle(ZDS.textDisabled)
+                            .transition(.opacity)
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .controlSize(.small)
-                    .frame(width: 124)
+
+                    Spacer()
+
+                    if showModeToggle && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Picker("", selection: externalPreviewBinding ?? $localIsPreview) {
+                            Text("Write").tag(false)
+                            Text("Preview").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(width: 124)
+                    }
                 }
             }
 

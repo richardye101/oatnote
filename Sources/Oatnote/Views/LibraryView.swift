@@ -127,29 +127,63 @@ struct LibraryView: View {
                 }
             }
         } detail: {
-            Group {
-                if isViewingLiveMeeting {
-                    LiveMeetingDetailView(appState: appState)
-                } else if let meeting = selectedSavedMeeting {
-                    MeetingDetailView(appState: appState, record: meeting)
-                } else {
-                    VStack(spacing: ZDS.Space.md) {
-                        if let error = appState.errorMessage {
-                            Text(error)
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(ZDS.actionDangerText)
-                                .padding(.horizontal, ZDS.Space.xxl)
+            VStack(spacing: 0) {
+                if let release = appState.availableUpdate {
+                    HStack(spacing: ZDS.Space.sm) {
+                        Image(systemName: "arrow.down.circle")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(ZDS.infoText)
+                        Text("Oatnote \(release.tagName) is available")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(ZDS.infoText)
+                        Spacer()
+                        ZDSButton("Release notes", variant: .ghost) {
+                            appState.openReleasePage(release)
                         }
-                        ContentUnavailableView(
-                            "No transcripts yet",
-                            systemImage: "waveform",
-                            description: Text("Start a recording here, from the menu bar, or from the meeting prompt. Every meeting saves locally as Markdown in \(appState.storageDirectory.path).")
-                        )
-                        ZDSButton("Start recording", systemImage: "mic.fill", variant: .success) {
-                            appState.startRecording()
+                        ZDSButton(
+                            appState.isInstallingUpdate ? "Updating..." : "Update now",
+                            variant: .primary,
+                            isDisabled: appState.isInstallingUpdate || appState.isRecording
+                        ) {
+                            appState.installAvailableUpdate()
+                        }
+                        ZDSButton(systemImage: "xmark", variant: .ghost, helpText: "Dismiss") {
+                            appState.dismissAvailableUpdate()
                         }
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.horizontal, ZDS.Space.lg)
+                    .padding(.vertical, ZDS.Space.sm)
+                    .background(ZDS.infoSubtle)
+
+                    Rectangle()
+                        .fill(ZDS.borderDefault)
+                        .frame(height: 1)
+                }
+
+                Group {
+                    if isViewingLiveMeeting {
+                        LiveMeetingDetailView(appState: appState)
+                    } else if let meeting = selectedSavedMeeting {
+                        MeetingDetailView(appState: appState, record: meeting)
+                    } else {
+                        VStack(spacing: ZDS.Space.md) {
+                            if let error = appState.errorMessage {
+                                Text(error)
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(ZDS.actionDangerText)
+                                    .padding(.horizontal, ZDS.Space.xxl)
+                            }
+                            ContentUnavailableView(
+                                "No transcripts yet",
+                                systemImage: "waveform",
+                                description: Text("Start a recording here, from the menu bar, or from the meeting prompt. Every meeting saves locally as Markdown in \(appState.storageDirectory.path).")
+                            )
+                            ZDSButton("Start recording", systemImage: "mic.fill", variant: .success) {
+                                appState.startRecording()
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 }
             }
             .background(ZDS.surfaceRaised)
@@ -209,183 +243,315 @@ private struct SidebarMeetingRow: View {
     }
 }
 
+// MARK: - Sticky Notes Section Header Bar (pinned inside ScrollView via LazyVStack pinnedViews)
+
+private struct StickyNotesHeaderBar: View {
+    let notesText: String
+    @Binding var isNotesCollapsed: Bool
+    @Binding var isPreview: Bool
+    let isScrolledPastNotes: Bool
+    var saveIndicator: String? = nil
+    let onTapWhenScrolled: () -> Void
+
+    private var collapsedPreview: String? {
+        notesText
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first(where: { !$0.isEmpty })
+    }
+
+    private var showCollapsedLook: Bool {
+        isNotesCollapsed || isScrolledPastNotes
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: ZDS.Space.xs) {
+                Button {
+                    if isScrolledPastNotes {
+                        isNotesCollapsed = false
+                        onTapWhenScrolled()
+                    } else {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            isNotesCollapsed.toggle()
+                        }
+                    }
+                } label: {
+                    HStack(spacing: ZDS.Space.xs) {
+                        Image(systemName: showCollapsedLook ? "chevron.right" : "chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(ZDS.textMuted)
+                            .frame(width: 12)
+                        Text("Notes")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(ZDS.textSecondary)
+
+                        if showCollapsedLook {
+                            if let preview = collapsedPreview {
+                                Text(preview)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(ZDS.textMuted)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .padding(.leading, 4)
+                            } else {
+                                Text(isScrolledPastNotes ? "Jump to notes" : "Click to expand")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(ZDS.textDisabled)
+                                    .padding(.leading, 4)
+                            }
+                        } else if let status = saveIndicator {
+                            Text(status)
+                                .font(.system(size: 11))
+                                .foregroundStyle(ZDS.textDisabled)
+                                .padding(.leading, 4)
+                        }
+
+                        Spacer()
+                    }
+                    .padding(.vertical, 10)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if !showCollapsedLook && !notesText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Picker("", selection: $isPreview) {
+                        Text("Write").tag(false)
+                        Text("Preview").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .frame(width: 120)
+                }
+            }
+            .frame(maxWidth: 680, alignment: .leading)
+            .padding(.horizontal, ZDS.Space.xxxl)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(ZDS.surfaceRaised)
+
+            Rectangle()
+                .fill(isScrolledPastNotes ? ZDS.borderDefault : Color.clear)
+                .frame(height: 1)
+        }
+    }
+}
+
 // MARK: - Live Meeting Workspace
 
 private struct LiveMeetingDetailView: View {
     @Bindable var appState: AppState
+    @State private var isNotesCollapsed = false
+    @State private var isPreview = false
+    @State private var scrollOffset: CGFloat = 0
+
+    private var isScrolledPastNotes: Bool {
+        scrollOffset > 72
+    }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    // Header
-                    HStack(alignment: .center, spacing: ZDS.Space.md) {
-                        TextField(
-                            "Meeting title",
-                            text: Binding(
-                                get: { appState.activeTitle },
-                                set: { appState.updateActiveTitle($0) }
-                            )
-                        )
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 22, weight: .bold))
-                        .tracking(-0.35)
-                        .foregroundStyle(ZDS.textPrimary)
-
-                        Spacer(minLength: ZDS.Space.md)
-
-                        ZDSStatusBadge(
-                            text: "\(appState.isPaused ? "Paused" : "Live") \(TranscriptSegment.formatDuration(appState.elapsedSeconds))",
-                            showDot: true,
-                            tone: appState.isPaused ? .warning : .danger
-                        )
-
-                        ZDSButton(
-                            appState.isPaused ? "Resume" : "Pause",
-                            systemImage: appState.isPaused ? "play.fill" : "pause.fill",
-                            variant: appState.isPaused ? .success : .neutral,
-                            opticalPlayNudge: appState.isPaused
-                        ) {
-                            appState.togglePauseRecording()
-                        }
-
-                        ZDSButton("Stop", systemImage: "stop.fill", variant: .danger) {
-                            appState.stopRecording()
-                        }
-                    }
-
-                    // Audio meters & file link
-                    HStack(spacing: ZDS.Space.lg) {
-                        AudioMeterPill(label: "Mic", level: appState.micLevel, tint: ZDS.actionPrimary)
-                        AudioMeterPill(
-                            label: appState.isSystemAudioActive ? "System" : "System (off)",
-                            level: appState.systemLevel,
-                            tint: appState.isSystemAudioActive ? ZDS.accentText : ZDS.textDisabled
-                        )
-                        Spacer()
-                        if let fileURL = appState.activeFileURL {
-                            ZDSButton(
-                                "Markdown file",
-                                systemImage: "doc.text",
-                                variant: .ghost,
-                                helpText: fileURL.lastPathComponent
-                            ) {
-                                appState.revealInFinder(fileURL)
-                            }
-                        }
-                    }
-                    .padding(.top, ZDS.Space.md)
-
-                    if let error = appState.errorMessage {
-                        statusBanner(text: error, tone: .danger, actionTitle: "Settings") {
-                            appState.requestMicrophonePermission()
-                        }
-                        .padding(.top, ZDS.Space.md)
-                    } else if let warning = appState.warningMessage {
-                        statusBanner(text: warning, tone: .warning, actionTitle: "Open Settings") {
-                            appState.openSystemAudioPrivacySettings()
-                        }
-                        .padding(.top, ZDS.Space.md)
-                    } else if let status = appState.statusMessage {
-                        statusBanner(text: status, tone: .info, actionTitle: nil, action: {})
-                            .padding(.top, ZDS.Space.md)
-                    }
-
-                    Rectangle()
-                        .fill(ZDS.borderDefault)
-                        .frame(height: 1)
-                        .padding(.vertical, ZDS.Space.xl)
-
-                    // Seamless borderless Markdown notes canvas
-                    MarkdownNotesView(
+        VStack(spacing: 0) {
+            // Pinned Header (always visible)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .center, spacing: ZDS.Space.md) {
+                    TextField(
+                        "Meeting title",
                         text: Binding(
-                            get: { appState.activeNotes },
-                            set: { appState.updateActiveNotes($0) }
-                        ),
-                        placeholder: "Write notes...",
-                        minHeight: 140,
-                        showModeToggle: true
+                            get: { appState.activeTitle },
+                            set: { appState.updateActiveTitle($0) }
+                        )
+                    )
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 21, weight: .bold))
+                    .tracking(-0.35)
+                    .foregroundStyle(ZDS.textPrimary)
+
+                    Spacer(minLength: ZDS.Space.md)
+
+                    ZDSStatusBadge(
+                        text: "\(appState.isPaused ? "Paused" : "Live") \(TranscriptSegment.formatDuration(appState.elapsedSeconds))",
+                        showDot: true,
+                        tone: appState.isPaused ? .warning : .danger
                     )
 
-                    Rectangle()
-                        .fill(ZDS.borderDefault)
-                        .frame(height: 1)
-                        .padding(.top, ZDS.Space.xxl)
-                        .padding(.bottom, ZDS.Space.xl)
+                    ZDSButton(
+                        appState.isPaused ? "Resume" : "Pause",
+                        systemImage: appState.isPaused ? "play.fill" : "pause.fill",
+                        variant: appState.isPaused ? .success : .neutral,
+                        opticalPlayNudge: appState.isPaused
+                    ) {
+                        appState.togglePauseRecording()
+                    }
 
-                    // Live transcript
-                    VStack(alignment: .leading, spacing: ZDS.Space.md) {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text("Live transcript")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(ZDS.textMuted)
-                            Spacer()
-                            Text(appState.liveSegments.count == 1 ? "1 line" : "\(appState.liveSegments.count) lines")
-                                .font(.system(size: 11))
-                                .foregroundStyle(ZDS.textDisabled)
-                        }
+                    ZDSButton("Stop", systemImage: "stop.fill", variant: .danger) {
+                        appState.stopRecording()
+                    }
+                }
 
-                        if appState.liveSegments.isEmpty && appState.volatileYou.isEmpty && appState.volatileOthers.isEmpty {
-                            Text("Listening on-device. Spoken words will appear here as you talk.")
-                                .font(.system(size: 13.5))
-                                .foregroundStyle(ZDS.textDisabled)
-                                .padding(.top, ZDS.Space.xxs)
-                        } else {
-                            LazyVStack(alignment: .leading, spacing: ZDS.Space.md) {
-                                let suggestions = liveSpeakerSuggestions
-                                ForEach(appState.liveSegments) { segment in
-                                    TranscriptRowView(
-                                        segment: segment,
-                                        suggestions: suggestions,
-                                        canRememberVoice: appState.hasVoiceEmbedding(
-                                            meetingID: appState.activeRecordingID,
-                                            groupKey: segment.speakerGroupKey
-                                        ),
-                                        onRenameSpeaker: { key, newName, remember in
-                                            appState.renameLiveSpeaker(groupKey: key, to: newName, rememberVoice: remember)
-                                        }
-                                    )
-                                    .id(segment.id)
-                                }
-                                if !appState.volatileYou.isEmpty {
-                                    VolatileTranscriptRowView(speaker: .you, text: appState.volatileYou)
-                                        .id("live-volatile-you")
-                                }
-                                if !appState.volatileOthers.isEmpty {
-                                    VolatileTranscriptRowView(speaker: .others, text: appState.volatileOthers)
-                                        .id("live-volatile-others")
-                                }
-                            }
+                HStack(spacing: ZDS.Space.lg) {
+                    AudioMeterPill(label: "Mic", level: appState.micLevel, tint: ZDS.actionPrimary)
+                    AudioMeterPill(
+                        label: appState.isSystemAudioActive ? "System" : "System (off)",
+                        level: appState.systemLevel,
+                        tint: appState.isSystemAudioActive ? ZDS.accentText : ZDS.textDisabled
+                    )
+                    Spacer()
+                    if let fileURL = appState.activeFileURL {
+                        ZDSButton(
+                            "Markdown file",
+                            systemImage: "doc.text",
+                            variant: .ghost,
+                            helpText: fileURL.lastPathComponent
+                        ) {
+                            appState.revealInFinder(fileURL)
                         }
                     }
                 }
-                .frame(maxWidth: 680, alignment: .leading)
-                .padding(.horizontal, ZDS.Space.xxxl)
-                .padding(.vertical, ZDS.Space.xxl)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .onChange(of: appState.liveSegments.count) { _, _ in
-                if let lastID = appState.liveSegments.last?.id {
-                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(lastID, anchor: .bottom) }
+                .padding(.top, ZDS.Space.sm)
+
+                if let error = appState.errorMessage {
+                    statusBanner(text: error, tone: .danger, actionTitle: "Settings") {
+                        appState.requestMicrophonePermission()
+                    }
+                    .padding(.top, ZDS.Space.sm)
+                } else if let warning = appState.warningMessage {
+                    statusBanner(text: warning, tone: .warning, actionTitle: "Open Settings") {
+                        appState.openSystemAudioPrivacySettings()
+                    }
+                    .padding(.top, ZDS.Space.sm)
+                } else if let status = appState.statusMessage {
+                    statusBanner(text: status, tone: .info, actionTitle: nil, action: {})
+                        .padding(.top, ZDS.Space.sm)
                 }
             }
-            .onChange(of: appState.volatileYou) { _, text in
-                if !text.isEmpty { proxy.scrollTo("live-volatile-you", anchor: .bottom) }
-            }
-            .onChange(of: appState.volatileOthers) { _, text in
-                if !text.isEmpty { proxy.scrollTo("live-volatile-others", anchor: .bottom) }
+            .frame(maxWidth: 680, alignment: .leading)
+            .padding(.horizontal, ZDS.Space.xxxl)
+            .padding(.top, ZDS.Space.xl)
+            .padding(.bottom, ZDS.Space.md)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(ZDS.surfaceRaised)
+
+            Rectangle()
+                .fill(ZDS.borderDefault)
+                .frame(height: 1)
+
+            // Smooth unified ScrollView: Notes bar stays pinned while Notes body glides smoothly underneath
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                        Section {
+                            VStack(alignment: .leading, spacing: 0) {
+                                if !isNotesCollapsed {
+                                    MarkdownNotesView(
+                                        text: Binding(
+                                            get: { appState.activeNotes },
+                                            set: { appState.updateActiveNotes($0) }
+                                        ),
+                                        placeholder: "Write notes...",
+                                        minHeight: 110,
+                                        showHeader: false,
+                                        showModeToggle: false,
+                                        externalPreviewBinding: $isPreview
+                                    )
+                                    .id("live-notes-top")
+                                    .padding(.top, 2)
+                                    .padding(.bottom, ZDS.Space.xl)
+                                }
+
+                                Rectangle()
+                                    .fill(ZDS.borderDefault)
+                                    .frame(height: 1)
+                                    .padding(.bottom, ZDS.Space.xl)
+
+                                // Live transcript
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text("Live transcript")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(ZDS.textMuted)
+                                    Spacer()
+                                    Text(appState.liveSegments.count == 1 ? "1 line" : "\(appState.liveSegments.count) lines")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(ZDS.textDisabled)
+                                }
+                                .padding(.bottom, ZDS.Space.md)
+
+                                if appState.liveSegments.isEmpty && appState.volatileYou.isEmpty && appState.volatileOthers.isEmpty {
+                                    Text("Listening on-device. Spoken words will appear here as you talk.")
+                                        .font(.system(size: 13.5))
+                                        .foregroundStyle(ZDS.textDisabled)
+                                        .padding(.top, ZDS.Space.xxs)
+                                } else {
+                                    let suggestions = liveSpeakerSuggestions
+                                    LazyVStack(alignment: .leading, spacing: ZDS.Space.md) {
+                                        ForEach(appState.liveSegments) { segment in
+                                            TranscriptRowView(
+                                                segment: segment,
+                                                suggestions: suggestions,
+                                                canRememberVoice: appState.hasVoiceEmbedding(
+                                                    meetingID: appState.activeRecordingID,
+                                                    groupKey: segment.speakerGroupKey
+                                                ),
+                                                onRenameSpeaker: { key, newName, remember in
+                                                    appState.renameLiveSpeaker(groupKey: key, to: newName, rememberVoice: remember)
+                                                }
+                                            )
+                                            .id(segment.id)
+                                        }
+                                        if !appState.volatileYou.isEmpty {
+                                            VolatileTranscriptRowView(speaker: .you, text: appState.volatileYou)
+                                                .id("live-volatile-you")
+                                        }
+                                        if !appState.volatileOthers.isEmpty {
+                                            VolatileTranscriptRowView(speaker: .others, text: appState.volatileOthers)
+                                                .id("live-volatile-others")
+                                        }
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: 680, alignment: .leading)
+                            .padding(.horizontal, ZDS.Space.xxxl)
+                            .padding(.bottom, ZDS.Space.xxxl)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        } header: {
+                            StickyNotesHeaderBar(
+                                notesText: appState.activeNotes,
+                                isNotesCollapsed: $isNotesCollapsed,
+                                isPreview: $isPreview,
+                                isScrolledPastNotes: isScrolledPastNotes,
+                                onTapWhenScrolled: {
+                                    withAnimation(.easeOut(duration: 0.22)) {
+                                        proxy.scrollTo("live-notes-top", anchor: .top)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+                .onScrollGeometryChange(for: CGFloat.self) { geo in
+                    geo.contentOffset.y + geo.contentInsets.top
+                } action: { _, offset in
+                    scrollOffset = offset
+                }
+                .onChange(of: appState.liveSegments.count) { _, _ in
+                    if let lastID = appState.liveSegments.last?.id {
+                        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(lastID, anchor: .bottom) }
+                    }
+                }
+                .onChange(of: appState.volatileYou) { _, text in
+                    if !text.isEmpty { proxy.scrollTo("live-volatile-you", anchor: .bottom) }
+                }
+                .onChange(of: appState.volatileOthers) { _, text in
+                    if !text.isEmpty { proxy.scrollTo("live-volatile-others", anchor: .bottom) }
+                }
             }
         }
     }
 
     private var liveSpeakerSuggestions: [String] {
-        var names: [String] = ["You"]
-        if let activeID = appState.activeRecordingID,
-           let active = appState.savedMeetings.first(where: { $0.id == activeID }) {
-            names.append(contentsOf: active.attendees)
+        let active = appState.activeRecordingID.flatMap { id in
+            appState.savedMeetings.first(where: { $0.id == id })
         }
-        names.append(contentsOf: appState.savedVoiceprints.map(\.name))
-        return Array(NSOrderedSet(array: names).compactMap { $0 as? String })
+        return appState.knownSpeakerNames(prioritizing: active)
     }
 
     private func statusBanner(text: String, tone: ZDSBadgeTone, actionTitle: String?, action: @escaping () -> Void) -> some View {
@@ -461,20 +627,27 @@ private struct MeetingDetailView: View {
     @State private var loadedRecordID: UUID?
     @State private var editedTitle: String = ""
     @State private var editedNotes: String = ""
+    @State private var isNotesCollapsed = false
+    @State private var isPreview = false
+    @State private var scrollOffset: CGFloat = 0
     @State private var copiedConfirmation = false
     @State private var saveIndicator: String?
     @State private var pendingSaveTask: Task<Void, Never>?
 
+    private var isScrolledPastNotes: Bool {
+        scrollOffset > 72
+    }
+
     var body: some View {
-        ScrollView {
+        VStack(spacing: 0) {
+            // Pinned Header (always stays visible)
             VStack(alignment: .leading, spacing: 0) {
-                // Header
                 HStack(alignment: .top, spacing: ZDS.Space.md) {
-                    VStack(alignment: .leading, spacing: ZDS.Space.sm) {
+                    VStack(alignment: .leading, spacing: ZDS.Space.xs) {
                         TextField("Meeting title", text: $editedTitle)
                             .textFieldStyle(.plain)
-                            .font(.system(size: 24, weight: .bold))
-                            .tracking(-0.4)
+                            .font(.system(size: 22, weight: .bold))
+                            .tracking(-0.35)
                             .foregroundStyle(ZDS.textPrimary)
                             .onChange(of: editedTitle) { _, _ in scheduleAutoSave() }
 
@@ -491,7 +664,7 @@ private struct MeetingDetailView: View {
 
                         if !record.attendees.isEmpty {
                             Text("Attendees: \(record.attendees.joined(separator: ", "))")
-                                .font(.system(size: 12))
+                                .font(.system(size: 11.5))
                                 .foregroundStyle(ZDS.textMuted)
                         }
                     }
@@ -545,75 +718,112 @@ private struct MeetingDetailView: View {
                         }
                     }
                 }
-
-                Rectangle()
-                    .fill(ZDS.borderDefault)
-                    .frame(height: 1)
-                    .padding(.vertical, ZDS.Space.xl)
-
-                // Borderless auto-growing Markdown notes canvas
-                MarkdownNotesView(
-                    text: $editedNotes,
-                    placeholder: "Write notes...",
-                    minHeight: 110,
-                    showModeToggle: true,
-                    isSavingIndicator: saveIndicator
-                )
-                .onChange(of: editedNotes) { _, _ in scheduleAutoSave() }
-
-                Rectangle()
-                    .fill(ZDS.borderDefault)
-                    .frame(height: 1)
-                    .padding(.top, ZDS.Space.xxl)
-                    .padding(.bottom, ZDS.Space.xl)
-
-                // Transcript
-                VStack(alignment: .leading, spacing: ZDS.Space.md) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text("Transcript")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(ZDS.textMuted)
-                        Spacer()
-                        let count = record.chronologicalSegments.count
-                        Text(count == 1 ? "1 line" : "\(count) lines")
-                            .font(.system(size: 11))
-                            .foregroundStyle(ZDS.textDisabled)
-                    }
-
-                    if record.chronologicalSegments.isEmpty {
-                        Text("No transcript segments recorded for this meeting.")
-                            .font(.system(size: 13.5))
-                            .foregroundStyle(ZDS.textDisabled)
-                    } else {
-                        let suggestions = speakerSuggestions
-                        LazyVStack(alignment: .leading, spacing: ZDS.Space.md) {
-                            ForEach(record.chronologicalSegments) { segment in
-                                TranscriptRowView(
-                                    segment: segment,
-                                    suggestions: suggestions,
-                                    canRememberVoice: appState.hasVoiceEmbedding(
-                                        meetingID: record.id,
-                                        groupKey: segment.speakerGroupKey
-                                    ),
-                                    onRenameSpeaker: { key, newName, remember in
-                                        flushPendingSave()
-                                        appState.renameSpeaker(
-                                            inMeetingID: record.id,
-                                            groupKey: key,
-                                            to: newName,
-                                            rememberVoice: remember
-                                        )
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
             }
             .frame(maxWidth: 680, alignment: .leading)
             .padding(.horizontal, ZDS.Space.xxxl)
-            .padding(.vertical, ZDS.Space.xxl)
+            .padding(.top, ZDS.Space.xl)
+            .padding(.bottom, ZDS.Space.md)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .background(ZDS.surfaceRaised)
+
+            Rectangle()
+                .fill(ZDS.borderDefault)
+                .frame(height: 1)
+
+            // Smooth unified ScrollView: Notes bar stays pinned while Notes body glides smoothly underneath
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                        Section {
+                            VStack(alignment: .leading, spacing: 0) {
+                                if !isNotesCollapsed {
+                                    MarkdownNotesView(
+                                        text: $editedNotes,
+                                        placeholder: "Write notes...",
+                                        minHeight: 100,
+                                        showHeader: false,
+                                        showModeToggle: false,
+                                        externalPreviewBinding: $isPreview
+                                    )
+                                    .id("saved-notes-top")
+                                    .onChange(of: editedNotes) { _, _ in scheduleAutoSave() }
+                                    .padding(.top, 2)
+                                    .padding(.bottom, ZDS.Space.xl)
+                                }
+
+                                Rectangle()
+                                    .fill(ZDS.borderDefault)
+                                    .frame(height: 1)
+                                    .padding(.bottom, ZDS.Space.xl)
+
+                                // Transcript
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text("Transcript")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(ZDS.textMuted)
+                                    Spacer()
+                                    let count = record.chronologicalSegments.count
+                                    Text(count == 1 ? "1 line" : "\(count) lines")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(ZDS.textDisabled)
+                                }
+                                .padding(.bottom, ZDS.Space.md)
+
+                                if record.chronologicalSegments.isEmpty {
+                                    Text("No transcript segments recorded for this meeting.")
+                                        .font(.system(size: 13.5))
+                                        .foregroundStyle(ZDS.textDisabled)
+                                } else {
+                                    let suggestions = appState.knownSpeakerNames(prioritizing: record)
+                                    LazyVStack(alignment: .leading, spacing: ZDS.Space.md) {
+                                        ForEach(record.chronologicalSegments) { segment in
+                                            TranscriptRowView(
+                                                segment: segment,
+                                                suggestions: suggestions,
+                                                canRememberVoice: appState.hasVoiceEmbedding(
+                                                    meetingID: record.id,
+                                                    groupKey: segment.speakerGroupKey
+                                                ),
+                                                onRenameSpeaker: { key, newName, remember in
+                                                    flushPendingSave()
+                                                    appState.renameSpeaker(
+                                                        inMeetingID: record.id,
+                                                        groupKey: key,
+                                                        to: newName,
+                                                        rememberVoice: remember
+                                                    )
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: 680, alignment: .leading)
+                            .padding(.horizontal, ZDS.Space.xxxl)
+                            .padding(.bottom, ZDS.Space.xxxl)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        } header: {
+                            StickyNotesHeaderBar(
+                                notesText: editedNotes,
+                                isNotesCollapsed: $isNotesCollapsed,
+                                isPreview: $isPreview,
+                                isScrolledPastNotes: isScrolledPastNotes,
+                                saveIndicator: saveIndicator,
+                                onTapWhenScrolled: {
+                                    withAnimation(.easeOut(duration: 0.22)) {
+                                        proxy.scrollTo("saved-notes-top", anchor: .top)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+                .onScrollGeometryChange(for: CGFloat.self) { geo in
+                    geo.contentOffset.y + geo.contentInsets.top
+                } action: { _, offset in
+                    scrollOffset = offset
+                }
+            }
         }
         .onAppear { syncFields(from: record) }
         .onChange(of: record.id) { _, _ in
@@ -634,12 +844,6 @@ private struct MeetingDetailView: View {
         }
     }
 
-    private var speakerSuggestions: [String] {
-        var names = ["You"] + record.attendees
-        names.append(contentsOf: appState.savedVoiceprints.map(\.name))
-        return Array(NSOrderedSet(array: names).compactMap { $0 as? String })
-    }
-
     private var updatedRecord: MeetingRecord {
         var copy = record
         copy.title = editedTitle
@@ -654,6 +858,8 @@ private struct MeetingDetailView: View {
         loadedRecordID = target.id
         editedTitle = target.title
         editedNotes = target.notes
+        isNotesCollapsed = false
+        scrollOffset = 0
     }
 
     private func scheduleAutoSave() {

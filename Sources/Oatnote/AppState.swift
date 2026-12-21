@@ -19,6 +19,8 @@ public final class AppState {
 
     public let store: TranscriptStore
     public let voiceprintStore: VoiceprintStore
+    private let updateChecker = UpdateChecker()
+    private var updateTimer: Timer?
     private var detector: MeetingDetector?
     private var activeSession: RecordingSession?
 
@@ -69,6 +71,13 @@ public final class AppState {
     // Permissions & login item
     public var hasMicrophonePermission = MicrophoneCapture.hasPermission
     public var launchAtLogin: Bool = (SMAppService.mainApp.status == .enabled)
+
+    // Auto-updates
+    public var availableUpdate: AppRelease?
+    public var isCheckingForUpdates = false
+    public var isInstallingUpdate = false
+    public var updateStatusMessage: String?
+    public var currentVersionString: String { UpdateChecker.currentAppVersion.description }
 
     // User settings
     public var storageDirectory: URL {
@@ -159,6 +168,7 @@ public final class AppState {
         reloadSavedMeetings()
         reloadVoiceprints()
         setupDetector()
+        scheduleUpdateChecks()
     }
 
     private func setupDetector() {
@@ -530,6 +540,52 @@ public final class AppState {
 
     // MARK: - Speaker Voiceprints & Renaming
 
+    /// Collects every known person name from saved voiceprints, the given meeting's attendees/segments,
+    /// and any other saved meetings (excluding generic "Others" and "Speaker N" placeholders).
+    public func knownSpeakerNames(prioritizing record: MeetingRecord? = nil) -> [String] {
+        var seenLower: Set<String> = []
+        var result: [String] = []
+
+        func add(_ raw: String) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            let lower = trimmed.lowercased()
+            guard lower != "others", !Self.isGenericSpeakerPlaceholder(trimmed) else { return }
+            if seenLower.insert(lower).inserted {
+                result.append(trimmed)
+            }
+        }
+
+        // Prioritize people already in the current meeting first
+        if let record {
+            for seg in record.segments {
+                add(seg.displaySpeakerName)
+            }
+            for attendee in record.attendees {
+                add(attendee)
+            }
+        }
+        // Then saved voiceprints and "You"
+        add("You")
+        for vp in savedVoiceprints {
+            add(vp.name)
+        }
+        // Then any renamed speakers from past meetings on disk
+        for meeting in savedMeetings {
+            for seg in meeting.segments {
+                add(seg.displaySpeakerName)
+            }
+        }
+        return result
+    }
+
+    private static func isGenericSpeakerPlaceholder(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        guard lower.hasPrefix("speaker ") else { return false }
+        let suffix = lower.dropFirst("speaker ".count)
+        return !suffix.isEmpty && suffix.allSatisfy(\.isNumber)
+    }
+
     public func reloadVoiceprints() {
         savedVoiceprints = voiceprintStore.loadAll()
     }
@@ -663,6 +719,140 @@ public final class AppState {
         panel.directoryURL = storageDirectory
         if panel.runModal() == .OK, let selected = panel.url {
             storageDirectory = selected
+        }
+    }
+
+    // MARK: - Auto-Updates (GitHub Releases)
+
+    private func scheduleUpdateChecks() {
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            await self?.checkForUpdates(userInitiated: false)
+        }
+        updateTimer = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                await self?.checkForUpdates(userInitiated: false)
+            }
+        }
+    }
+
+    public func checkForUpdates(userInitiated: Bool) async {
+        guard !isCheckingForUpdates else { return }
+        isCheckingForUpdates = true
+        if userInitiated {
+            updateStatusMessage = "Checking GitHub..."
+        }
+
+        let outcome = await updateChecker.checkForUpdate()
+        isCheckingForUpdates = false
+
+        switch outcome {
+        case .updateAvailable(let release):
+            availableUpdate = release
+            updateStatusMessage = "Oatnote \(release.tagName) is available."
+
+            let dismissedTag = defaults.string(forKey: "oatnote.dismissedUpdateTag")
+            if userInitiated || (dismissedTag != release.tagName && !isRecording) {
+                presentUpdatePrompt(for: release)
+            }
+
+        case .upToDate(let current):
+            availableUpdate = nil
+            updateStatusMessage = "You're up to date (v\(current.description))."
+            if userInitiated {
+                presentUpToDateAlert(version: current.description)
+            }
+
+        case .failed(let message):
+            if userInitiated {
+                updateStatusMessage = message
+                presentUpdateErrorAlert(message: message)
+            } else {
+                logger.debug("Background update check skipped: \(message, privacy: .public)")
+            }
+        }
+    }
+
+    public func installAvailableUpdate() {
+        guard let release = availableUpdate, !isInstallingUpdate else { return }
+        guard !isRecording else {
+            updateStatusMessage = "Stop your active recording before updating."
+            return
+        }
+
+        isInstallingUpdate = true
+        updateStatusMessage = "Downloading Oatnote \(release.tagName)..."
+
+        Task {
+            do {
+                try await updateChecker.downloadAndInstall(release: release)
+                NSApplication.shared.terminate(nil)
+            } catch {
+                self.isInstallingUpdate = false
+                self.updateStatusMessage = "Opening release page: \(error.localizedDescription)"
+                NSWorkspace.shared.open(release.htmlURL)
+            }
+        }
+    }
+
+    public func dismissAvailableUpdate() {
+        if let release = availableUpdate {
+            defaults.set(release.tagName, forKey: "oatnote.dismissedUpdateTag")
+        }
+        availableUpdate = nil
+    }
+
+    public func openReleasePage(_ release: AppRelease) {
+        NSWorkspace.shared.open(release.htmlURL)
+    }
+
+    private func presentUpdatePrompt(for release: AppRelease) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "Oatnote \(release.tagName) is available"
+        var detail = "You're currently running v\(currentVersionString)."
+        if !release.notes.isEmpty {
+            let preview = release.notes.prefix(320)
+            detail += "\n\n\(preview)"
+        }
+        alert.informativeText = detail
+        alert.addButton(withTitle: "Update and Relaunch")
+        alert.addButton(withTitle: "Release Notes")
+        alert.addButton(withTitle: "Later")
+
+        let response = alert.runModal()
+        switch response {
+        case .alertFirstButtonReturn:
+            installAvailableUpdate()
+        case .alertSecondButtonReturn:
+            openReleasePage(release)
+        default:
+            defaults.set(release.tagName, forKey: "oatnote.dismissedUpdateTag")
+        }
+    }
+
+    private func presentUpToDateAlert(version: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "Oatnote is up to date"
+        alert.informativeText = "Oatnote v\(version) is the latest version."
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+    }
+
+    private func presentUpdateErrorAlert(message: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Could not check for updates"
+        alert.informativeText = message
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Open Releases")
+        if alert.runModal() == .alertSecondButtonReturn,
+           let url = URL(string: "https://github.com/richardye101/oatnote/releases") {
+            NSWorkspace.shared.open(url)
         }
     }
 
