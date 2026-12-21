@@ -67,6 +67,36 @@ public enum SpeakerAlignment {
 /// Pure clustering helper for online speaker assignment and post-session cluster consolidation.
 /// Enforces a minimum speech duration before spawning a new speaker cluster so short filler
 /// utterances ("yeah", "okay") attach to existing speakers instead of creating phantom clusters.
+public enum DiarizationSensitivity: String, CaseIterable, Codable, Sendable {
+    case strict = "Strict"
+    case balanced = "Balanced"
+    case relaxed = "Relaxed"
+
+    public var matchThreshold: Float {
+        switch self {
+        case .strict: return 0.42
+        case .balanced: return 0.48
+        case .relaxed: return 0.55
+        }
+    }
+
+    public var shortClipMatchThreshold: Float {
+        switch self {
+        case .strict: return 0.62
+        case .balanced: return 0.68
+        case .relaxed: return 0.74
+        }
+    }
+
+    public var mergeThreshold: Float {
+        switch self {
+        case .strict: return 0.35
+        case .balanced: return 0.40
+        case .relaxed: return 0.46
+        }
+    }
+}
+
 public struct SpeakerClusterEngine: Sendable {
     public struct Cluster: Sendable, Equatable {
         public let id: String
@@ -93,9 +123,9 @@ public struct SpeakerClusterEngine: Sendable {
     public var maxSessionSpeakers: Int
 
     public init(
-        matchThreshold: Float = 0.60,
-        shortClipMatchThreshold: Float = 0.78,
-        mergeThreshold: Float = 0.56,
+        matchThreshold: Float = DiarizationSensitivity.balanced.matchThreshold,
+        shortClipMatchThreshold: Float = DiarizationSensitivity.balanced.shortClipMatchThreshold,
+        mergeThreshold: Float = DiarizationSensitivity.balanced.mergeThreshold,
         minNewSpeakerDuration: TimeInterval = 1.6,
         maxSessionSpeakers: Int = 12
     ) {
@@ -288,6 +318,7 @@ public actor LocalSpeakerDiarizer {
 
     public func prepare(
         startingOffset: TimeInterval,
+        sensitivity: DiarizationSensitivity = .balanced,
         onStatus: @escaping @Sendable (String?) -> Void,
         onSpansUpdated: @escaping @Sendable (TranscriptTrack, [DiarizedSpan]) -> Void
     ) async {
@@ -306,13 +337,13 @@ public actor LocalSpeakerDiarizer {
         }
 
         if neuralDiarizer != nil {
-            clusterEngine.matchThreshold = 0.60
-            clusterEngine.shortClipMatchThreshold = 0.78
-            clusterEngine.mergeThreshold = 0.56
+            clusterEngine.matchThreshold = sensitivity.matchThreshold
+            clusterEngine.shortClipMatchThreshold = sensitivity.shortClipMatchThreshold
+            clusterEngine.mergeThreshold = sensitivity.mergeThreshold
         } else {
-            clusterEngine.matchThreshold = 0.18
-            clusterEngine.shortClipMatchThreshold = 0.28
-            clusterEngine.mergeThreshold = 0.15
+            clusterEngine.matchThreshold = 0.16
+            clusterEngine.shortClipMatchThreshold = 0.25
+            clusterEngine.mergeThreshold = 0.13
         }
 
         if clusterEngine.clusters.isEmpty {

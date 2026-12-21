@@ -132,6 +132,12 @@ public final class AppState {
         }
     }
 
+    public var diarizationSensitivity: DiarizationSensitivity {
+        didSet {
+            defaults.set(diarizationSensitivity.rawValue, forKey: Keys.diarizationSensitivity)
+        }
+    }
+
     public var onFloatingModeChanged: ((FloatingWindowMode) -> Void)?
     public var onOpenMainWindow: (() -> Void)?
 
@@ -143,6 +149,7 @@ public final class AppState {
         static let showFloatingBubble = "oatnote.showFloatingBubble"
         static let enableSpeakerDiarization = "oatnote.enableSpeakerDiarization"
         static let diarizeMicrophone = "oatnote.diarizeMicrophone"
+        static let diarizationSensitivity = "oatnote.diarizationSensitivity"
     }
 
     public init() {
@@ -163,6 +170,8 @@ public final class AppState {
         self.showFloatingBubbleWhileRecording = defaults.object(forKey: Keys.showFloatingBubble) as? Bool ?? true
         self.enableSpeakerDiarization = defaults.object(forKey: Keys.enableSpeakerDiarization) as? Bool ?? true
         self.diarizeMicrophone = defaults.object(forKey: Keys.diarizeMicrophone) as? Bool ?? true
+        self.diarizationSensitivity = defaults.string(forKey: Keys.diarizationSensitivity)
+            .flatMap(DiarizationSensitivity.init(rawValue:)) ?? .balanced
 
         try? store.ensureDirectoryExists()
         reloadSavedMeetings()
@@ -370,6 +379,7 @@ public final class AppState {
             voiceprintStore: voiceprintStore,
             enableDiarization: enableSpeakerDiarization,
             diarizeMicrophone: diarizeMicrophone,
+            diarizationSensitivity: diarizationSensitivity,
             callbacks: RecordingSession.Callbacks(
                 onSegmentsChanged: { [weak self] segments in
                     self?.liveSegments = segments

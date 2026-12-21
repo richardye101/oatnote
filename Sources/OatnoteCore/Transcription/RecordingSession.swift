@@ -42,6 +42,7 @@ public final class RecordingSession {
     private let voiceprintStore: VoiceprintStore
     private let enableDiarization: Bool
     private let diarizeMicrophone: Bool
+    private let diarizationSensitivity: DiarizationSensitivity
     private let callbacks: Callbacks
 
     private let micCapture = MicrophoneCapture()
@@ -72,6 +73,7 @@ public final class RecordingSession {
         voiceprintStore: VoiceprintStore,
         enableDiarization: Bool = true,
         diarizeMicrophone: Bool = true,
+        diarizationSensitivity: DiarizationSensitivity = .balanced,
         callbacks: Callbacks
     ) {
         self.record = record
@@ -80,6 +82,7 @@ public final class RecordingSession {
         self.voiceprintStore = voiceprintStore
         self.enableDiarization = enableDiarization
         self.diarizeMicrophone = diarizeMicrophone
+        self.diarizationSensitivity = diarizationSensitivity
         self.speakerDiarizer = LocalSpeakerDiarizer(voiceprintStore: voiceprintStore)
         self.callbacks = callbacks
     }
@@ -232,9 +235,11 @@ public final class RecordingSession {
 
         if enableDiarization {
             let diarizer = self.speakerDiarizer
+            let sensitivity = self.diarizationSensitivity
             Task { [weak self] in
                 await diarizer.prepare(
                     startingOffset: offsetBase,
+                    sensitivity: sensitivity,
                     onStatus: { [weak self] status in
                         Task { @MainActor in
                             self?.callbacks.onStatusMessage(status)

@@ -92,6 +92,30 @@ struct SettingsView: View {
                     settingsDivider
                     HStack(spacing: ZDS.Space.md) {
                         VStack(alignment: .leading, spacing: 2) {
+                            Text("Speaker separation sensitivity")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(appState.enableSpeakerDiarization ? ZDS.textPrimary : ZDS.textDisabled)
+                            Text("Stricter separates similar voices more aggressively; Relaxed merges more.")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(ZDS.textMuted)
+                        }
+                        Spacer()
+                        Picker("", selection: $appState.diarizationSensitivity) {
+                            ForEach(DiarizationSensitivity.allCases, id: \.self) { level in
+                                Text(level.rawValue).tag(level)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(width: 210)
+                        .disabled(!appState.enableSpeakerDiarization)
+                    }
+                    .padding(.horizontal, ZDS.Space.lg)
+                    .padding(.vertical, ZDS.Space.md)
+                    settingsDivider
+                    HStack(spacing: ZDS.Space.md) {
+                        VStack(alignment: .leading, spacing: 2) {
                             Text(LocalSpeakerDiarizer.activeEngineName)
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(ZDS.textPrimary)
