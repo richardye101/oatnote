@@ -63,11 +63,76 @@ struct OatnoteCoreTests {
         let url2 = try store.save(second)
 
         #expect(url1 != url2)
-        #expect(url2.lastPathComponent.hasSuffix("-2.md"))
+        #expect(url1.lastPathComponent.hasSuffix(" Weekly Standup.md"))
+        #expect(url2.lastPathComponent.hasSuffix(" Weekly Standup (2).md"))
+
+        // Re-saving the same meeting keeps its file instead of picking a new suffix.
+        var firstSaved = first
+        firstSaved.fileURL = url1
+        #expect(try store.save(firstSaved) == url1)
 
         let loaded = try store.loadAll()
         #expect(loaded.count == 2)
         #expect(Set(loaded.map(\.notes)) == ["First run", "Second run"])
+    }
+
+    @Test("TranscriptStore renames files to match edited titles and migrates old names")
+    func storeRenamesFilesWithTitle() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("oatnote-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = TranscriptStore(directory: tempDir)
+        let now = Date(timeIntervalSince1970: 1_766_070_000)
+
+        var record = MeetingRecord(title: "Meeting (Dec 19, 4:12 AM)", startedAt: now, notes: "n")
+        record.fileURL = try store.save(record)
+        #expect(record.fileURL!.lastPathComponent.hasSuffix(" Meeting (Dec 19, 4-12 AM).md"))
+
+        // Editing the title renames the file and removes the old one.
+        let oldURL = record.fileURL!
+        record.title = "AIOS Standup / Planning"
+        let renamed = try store.save(record)
+        #expect(renamed.lastPathComponent.hasSuffix(" AIOS Standup - Planning.md"))
+        #expect(!FileManager.default.fileExists(atPath: oldURL.path))
+        #expect(FileManager.default.fileExists(atPath: renamed.path))
+
+        // A stale copy that still points at the old path lands on the renamed file, not a duplicate.
+        var stale = record
+        stale.fileURL = oldURL
+        #expect(try store.save(stale) == renamed)
+
+        // Files saved under an older naming scheme are renamed when the library loads.
+        let legacy = tempDir.appendingPathComponent("2026-12-19_04-12_meeting-dec-19-4-12-am.md")
+        var legacyRecord = MeetingRecord(title: "Aslan KT", startedAt: now.addingTimeInterval(3600), notes: "kt")
+        try TranscriptStore.serializeMarkdown(legacyRecord).write(to: legacy, atomically: true, encoding: .utf8)
+
+        let loaded = try store.loadAll()
+        #expect(loaded.count == 2)
+        let migrated = try #require(loaded.first { $0.id == legacyRecord.id })
+        #expect(migrated.fileURL!.lastPathComponent.hasSuffix(" Aslan KT.md"))
+        #expect(!FileManager.default.fileExists(atPath: legacy.path))
+        legacyRecord.fileURL = migrated.fileURL
+        #expect(try store.save(legacyRecord) == migrated.fileURL)
+    }
+
+    @Test("SystemAudioTapCapture labels buffers with the device's real sample rate, not the tap's")
+    func tapFormatUsesDeviceRate() throws {
+        // Tap reports 48 kHz mono float, but a Bluetooth headset in call (HFP) mode runs the device at 16 kHz.
+        var tap = AudioStreamBasicDescription(
+            mSampleRate: 48_000, mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved,
+            mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4, mChannelsPerFrame: 1, mBitsPerChannel: 32, mReserved: 0
+        )
+        let hfp = try #require(SystemAudioTapCapture.makeDeliveryFormat(tapFormat: tap, deviceSampleRate: 16_000))
+        #expect(hfp.sampleRate == 16_000)
+        #expect(hfp.channelCount == 1)
+        #expect(hfp.commonFormat == .pcmFormatFloat32)
+
+        let unknownRate = try #require(SystemAudioTapCapture.makeDeliveryFormat(tapFormat: tap, deviceSampleRate: nil))
+        #expect(unknownRate.sampleRate == 48_000)
+        tap.mSampleRate = 44_100
+        #expect(SystemAudioTapCapture.makeDeliveryFormat(tapFormat: tap, deviceSampleRate: 0)?.sampleRate == 44_100)
     }
 
     @Test("MeetingAppCatalog matches dedicated apps, helper subprocesses, and video URLs")

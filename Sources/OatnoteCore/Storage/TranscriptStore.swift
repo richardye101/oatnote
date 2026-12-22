@@ -30,22 +30,28 @@ public final class TranscriptStore: @unchecked Sendable {
     }
 
     /// Saves or updates a meeting record on disk as a Markdown file and returns the file URL.
+    /// When the title changes, the file is renamed to match it (written under the new name first,
+    /// then the old file is removed) so the filename on disk always reflects the meeting title.
     @discardableResult
     public func save(_ record: MeetingRecord) throws -> URL {
         try ensureDirectoryExists()
-        let destinationURL: URL
-        if let existing = record.fileURL {
-            destinationURL = existing
-        } else {
-            destinationURL = makeUniqueFileURL(for: record)
-        }
+        return try fileLock.withLock {
+            let destinationURL = resolveFileURL(for: record)
+            let markdown = Self.serializeMarkdown(record)
+            try markdown.write(to: destinationURL, atomically: true, encoding: .utf8)
 
-        let markdown = Self.serializeMarkdown(record)
-        try markdown.write(to: destinationURL, atomically: true, encoding: .utf8)
-        return destinationURL
+            if let previous = record.fileURL,
+               previous.standardizedFileURL != destinationURL.standardizedFileURL,
+               FileManager.default.fileExists(atPath: previous.path),
+               Self.meetingID(atFile: previous) == record.id {
+                try? FileManager.default.removeItem(at: previous)
+            }
+            return destinationURL
+        }
     }
 
     /// Loads all saved Markdown meeting files from the configured directory, newest first.
+    /// Files written by Oatnote whose names no longer match their title are renamed in place.
     public func loadAll() throws -> [MeetingRecord] {
         try ensureDirectoryExists()
         let contents = try FileManager.default.contentsOfDirectory(
@@ -56,10 +62,13 @@ public final class TranscriptStore: @unchecked Sendable {
 
         var records: [MeetingRecord] = []
         for url in contents where url.pathExtension.lowercased() == "md" {
-            if let text = try? String(contentsOf: url, encoding: .utf8),
-               let record = Self.parseMarkdown(text, fileURL: url) {
-                records.append(record)
+            guard let text = try? String(contentsOf: url, encoding: .utf8),
+                  var record = Self.parseMarkdown(text, fileURL: url) else { continue }
+            if Self.frontmatterID(in: text) == record.id,
+               let renamed = renameToMatchTitleIfNeeded(record, at: url) {
+                record.fileURL = renamed
             }
+            records.append(record)
         }
 
         return records.sorted { $0.startedAt > $1.startedAt }
@@ -72,41 +81,104 @@ public final class TranscriptStore: @unchecked Sendable {
         }
     }
 
-    public func makeUniqueFileURL(for record: MeetingRecord) -> URL {
+    // MARK: - Filenames
+
+    private let fileLock = NSLock()
+
+    /// Picks the file a record should be written to: its current file if the name already matches
+    /// the title, otherwise the first free (or already-owned) "<date> <title>[ (n)].md" path.
+    func resolveFileURL(for record: MeetingRecord) -> URL {
         let baseName = Self.makeFilenameStem(title: record.title, date: record.startedAt)
+        if let existing = record.fileURL,
+           Self.stem(existing.deletingPathExtension().lastPathComponent, matches: baseName) {
+            return existing
+        }
+
         var candidate = directory.appendingPathComponent("\(baseName).md")
         var suffix = 2
-        while FileManager.default.fileExists(atPath: candidate.path) {
-            candidate = directory.appendingPathComponent("\(baseName)-\(suffix).md")
+        while FileManager.default.fileExists(atPath: candidate.path),
+              Self.meetingID(atFile: candidate) != record.id {
+            candidate = directory.appendingPathComponent("\(baseName) (\(suffix)).md")
             suffix += 1
         }
         return candidate
     }
 
+    /// Moves an existing file to the name matching its title. Returns the new URL if it moved.
+    private func renameToMatchTitleIfNeeded(_ record: MeetingRecord, at url: URL) -> URL? {
+        fileLock.withLock {
+            var located = record
+            located.fileURL = url
+            let target = resolveFileURL(for: located)
+            guard target.standardizedFileURL != url.standardizedFileURL,
+                  !FileManager.default.fileExists(atPath: target.path) else { return nil }
+            do {
+                try FileManager.default.moveItem(at: url, to: target)
+                return target
+            } catch {
+                return nil
+            }
+        }
+    }
+
+    public func makeUniqueFileURL(for record: MeetingRecord) -> URL {
+        var fresh = record
+        fresh.fileURL = nil
+        return resolveFileURL(for: fresh)
+    }
+
+    /// "2026-12-21 10-09 AIOS Standup Dec 21st"
     public static func makeFilenameStem(title: String, date: Date) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd_HH-mm"
+        formatter.dateFormat = "yyyy-MM-dd HH-mm"
         let datePrefix = formatter.string(from: date)
-        let slug = slugify(title)
-        return slug.isEmpty ? "\(datePrefix)_meeting" : "\(datePrefix)_\(slug)"
+        let name = sanitizeFilename(title)
+        return name.isEmpty ? "\(datePrefix) Meeting" : "\(datePrefix) \(name)"
     }
 
-    public static func slugify(_ raw: String) -> String {
-        let lowered = raw.lowercased()
-        let allowed = lowered.unicodeScalars.map { scalar -> Character in
-            if CharacterSet.alphanumerics.contains(scalar) {
-                return Character(scalar)
+    /// Keeps the title readable while removing characters macOS paths can't hold.
+    public static func sanitizeFilename(_ raw: String) -> String {
+        let replaced = raw.unicodeScalars.map { scalar -> String in
+            if scalar == "/" || scalar == ":" || scalar == "\\" { return "-" }
+            if CharacterSet.controlCharacters.contains(scalar) || CharacterSet.newlines.contains(scalar) { return " " }
+            return String(scalar)
+        }.joined()
+        var cleaned = replaced
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+        while cleaned.hasPrefix(".") { cleaned.removeFirst() }
+        cleaned = cleaned.trimmingCharacters(in: .whitespaces)
+        if cleaned.count > 80 {
+            cleaned = String(cleaned.prefix(80)).trimmingCharacters(in: .whitespaces)
+        }
+        return cleaned
+    }
+
+    static func stem(_ stem: String, matches baseName: String) -> Bool {
+        if stem == baseName { return true }
+        guard stem.hasPrefix(baseName + " ("), stem.hasSuffix(")") else { return false }
+        let number = stem.dropFirst(baseName.count + 2).dropLast()
+        return !number.isEmpty && number.allSatisfy(\.isNumber)
+    }
+
+    /// Reads just the frontmatter `id:` from a file on disk.
+    static func meetingID(atFile url: URL) -> UUID? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: 1024) else { return nil }
+        return frontmatterID(in: String(decoding: data, as: UTF8.self))
+    }
+
+    static func frontmatterID(in text: String) -> UUID? {
+        guard text.hasPrefix("---") else { return nil }
+        for line in text.split(separator: "\n", maxSplits: 12, omittingEmptySubsequences: false).dropFirst() {
+            if line.hasPrefix("---") { break }
+            if line.hasPrefix("id:") {
+                return UUID(uuidString: line.dropFirst(3).trimmingCharacters(in: .whitespaces))
             }
-            return "-"
         }
-        let collapsed = String(allowed)
-            .split(separator: "-", omittingEmptySubsequences: true)
-            .joined(separator: "-")
-        if collapsed.count <= 48 {
-            return collapsed
-        }
-        return String(collapsed.prefix(48)).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        return nil
     }
 
     // MARK: - Markdown Serialization & Parsing
