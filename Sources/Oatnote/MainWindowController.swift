@@ -21,6 +21,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.appState.isMainWindowVisible = false
+                self?.appState.isMainWindowOpen = false
             }
         }
         NotificationCenter.default.addObserver(
@@ -31,6 +32,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             Task { @MainActor in
                 if let win = self?.window, win.isVisible && !win.isMiniaturized {
                     self?.appState.isMainWindowVisible = true
+                    self?.appState.isMainWindowOpen = true
                 }
             }
         }
@@ -64,6 +66,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         appState.isMainWindowVisible = true
+        appState.isMainWindowOpen = true
     }
 
     private func ensureWindow() -> NSWindow {
@@ -94,19 +97,23 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     func windowDidBecomeKey(_ notification: Notification) {
         appState.isMainWindowVisible = true
+        appState.isMainWindowOpen = true
         appState.reloadSavedMeetings()
     }
 
     func windowDidMiniaturize(_ notification: Notification) {
         appState.isMainWindowVisible = false
+        appState.isMainWindowOpen = false
     }
 
     func windowDidDeminiaturize(_ notification: Notification) {
         appState.isMainWindowVisible = true
+        appState.isMainWindowOpen = true
     }
 
     func windowWillClose(_ notification: Notification) {
         appState.isMainWindowVisible = false
+        appState.isMainWindowOpen = false
         // Return to menu-bar-only mode once the normal app window is closed.
         DispatchQueue.main.async {
             let hasOtherVisibleWindows = NSApp.windows.contains { win in

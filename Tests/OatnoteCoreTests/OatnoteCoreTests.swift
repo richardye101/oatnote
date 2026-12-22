@@ -135,6 +135,65 @@ struct OatnoteCoreTests {
         #expect(SystemAudioTapCapture.makeDeliveryFormat(tapFormat: tap, deviceSampleRate: 0)?.sampleRate == 44_100)
     }
 
+    @Test("TextSearch finds case and accent insensitive matches in transcript lines and notes")
+    func textSearchMatches() {
+        #expect(TextSearch.ranges(of: "debbie", in: "Debbie said hi to debbie").count == 2)
+        #expect(TextSearch.ranges(of: "cafe", in: "Meet at the Café").count == 1)
+        #expect(TextSearch.ranges(of: "  ", in: "anything").isEmpty)
+        #expect(TextSearch.ranges(of: "aa", in: "aaaa").count == 2) // non-overlapping
+
+        let start = Date(timeIntervalSince1970: 1_766_070_000)
+        func seg(_ text: String, _ offset: TimeInterval) -> TranscriptSegment {
+            TranscriptSegment(speaker: .others, text: text, startOffset: offset, endOffset: offset + 2,
+                              timestamp: start.addingTimeInterval(offset))
+        }
+        let late = seg("Ping Debbie about the sprint", 90)
+        let early = seg("Debbie joined late", 10)
+        let other = seg("Nothing here", 30)
+        let record = MeetingRecord(
+            title: "Standup", startedAt: start,
+            notes: "Follow up with debbie\n- debbie owns rollout", segments: [late, other, early]
+        )
+
+        #expect(TextSearch.matchingSegmentIDs(in: record, query: " debbie ") == [early.id, late.id])
+        #expect(TextSearch.matchCount(of: "debbie", in: record.notes) == 2)
+        #expect(TextSearch.matchingSegmentIDs(in: record, query: "").isEmpty)
+    }
+
+    @Test("EchoFilter drops mic lines that are speaker echoes of call audio and keeps real speech")
+    func echoFilterDropsSpeakerEcho() throws {
+        func seg(_ track: TranscriptTrack, _ text: String, _ start: Double, _ end: Double) -> TranscriptSegment {
+            TranscriptSegment(speaker: track, text: text, startOffset: start, endOffset: end)
+        }
+        let system = [
+            seg(.others, "Um, what I would like to do is more so focus on what you think you're doing well on, where you think you can improve.", 107, 114),
+            seg(.others, "Because there's always a bunch of priorities that happen on client delivery.", 136, 140),
+            seg(.others, "But it's like the more that I can understand like what the type of work you want to be doing, then I can try and position you for that, right?", 140, 146),
+            seg(.others, "Yeah.", 69, 69.5),
+        ]
+
+        // Same words, slightly different recognition, a second apart: an echo.
+        let echo = seg(.you, "Um, what I would like to do is Marshall focus on what you think you're doing well on, where you think you can improve.", 108, 115)
+        #expect(EchoFilter.isEcho(echo, of: system))
+
+        // One mic line covering two system lines is still an echo.
+        let merged = seg(.you, "Because there's always a bunch of priorities that happen on client delivery, but it's like the more that I can understand like what the type of work you want to be doing, then I can try and position you for that.", 136, 146)
+        #expect(EchoFilter.isEcho(merged, of: system))
+
+        // Short echo right on top of the system line.
+        #expect(EchoFilter.isEcho(seg(.you, "Yeah.", 70, 70.4), of: system))
+
+        // The user's own speech, and the same words said much later, are kept.
+        #expect(!EchoFilter.isEcho(seg(.you, "Yeah, Matt's great. I miss him.", 67, 69), of: system))
+        #expect(!EchoFilter.isEcho(seg(.you, "Yeah.", 75, 75.4), of: system))
+        #expect(!EchoFilter.isEcho(seg(.you, "Because there's always a bunch of priorities that happen on client delivery.", 200, 204), of: system))
+
+        // System lines are never removed, and a whole record is cleaned in one pass.
+        let cleaned = EchoFilter.removingEchoes(from: system + [echo, merged, seg(.you, "I miss him.", 69, 70)])
+        #expect(cleaned.filter { $0.speaker == .others }.count == system.count)
+        #expect(cleaned.filter { $0.speaker == .you }.map(\.text) == ["I miss him."])
+    }
+
     @Test("MeetingAppCatalog matches dedicated apps, helper subprocesses, and video URLs")
     func catalogMatching() {
         #expect(MeetingAppCatalog.match(bundleID: "us.zoom.xos")?.displayName == "Zoom")

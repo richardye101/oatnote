@@ -22,12 +22,6 @@ struct MenuBarContentView: View {
             Button("Open Live Notes") {
                 appState.openMainWindow(selectLive: true)
             }
-
-            if !appState.isMainWindowVisible {
-                Button(appState.isFloatingBubbleVisible ? "Hide Floating Bubble" : "Show Floating Bubble") {
-                    appState.toggleFloatingBubbleHidden()
-                }
-            }
         } else {
             Button("Open Oatnote") {
                 appState.openMainWindow()
@@ -43,6 +37,9 @@ struct MenuBarContentView: View {
         }
 
         Divider()
+
+        // Always available, recording or not. Same settings as Settings > Meeting detection.
+        FloatingBubbleMenu(appState: appState)
 
         Button("Open Transcripts Folder") {
             appState.openTranscriptsFolder()
@@ -69,5 +66,18 @@ struct MenuBarContentView: View {
             NSApplication.shared.terminate(nil)
         }
         .keyboardShortcut("q", modifiers: .command)
+    }
+}
+
+/// "Floating Bubble" submenu shared by the menu bar icon and the app's View menu.
+struct FloatingBubbleMenu: View {
+    @Bindable var appState: AppState
+
+    var body: some View {
+        Menu("Floating Bubble") {
+            Toggle("Show While Recording", isOn: $appState.showFloatingBubbleWhileRecording)
+            Toggle("Hide While Oatnote Is Open", isOn: $appState.hideBubbleWhileWindowOpen)
+                .disabled(!appState.showFloatingBubbleWhileRecording)
+        }
     }
 }

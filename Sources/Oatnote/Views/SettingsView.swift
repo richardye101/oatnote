@@ -65,9 +65,16 @@ struct SettingsView: View {
                     settingsDivider
                     settingsToggleRow(
                         title: "Show floating bubble while recording",
-                        detail: "Hides automatically whenever the main Oatnote window is open",
+                        detail: "Hides automatically while Oatnote is the app in front",
                         isOn: $appState.showFloatingBubbleWhileRecording
                     )
+                    settingsDivider
+                    settingsToggleRow(
+                        title: "Hide bubble while Oatnote is open",
+                        detail: "Keep it hidden even when you switch to your call app, until you close or minimize the Oatnote window",
+                        isOn: $appState.hideBubbleWhileWindowOpen
+                    )
+                    .disabled(!appState.showFloatingBubbleWhileRecording)
                     settingsDivider
                     settingsToggleRow(
                         title: "Open main window when recording starts",

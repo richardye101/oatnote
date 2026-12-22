@@ -375,6 +375,10 @@ public final class RecordingSession {
             volatileOthers = ""
         }
 
+        if isSystemAudioActive {
+            record.segments = EchoFilter.removingEchoes(from: record.segments)
+        }
+
         callbacks.onVolatileChanged("", "")
         callbacks.onSegmentsChanged(record.chronologicalSegments)
     }
@@ -452,12 +456,40 @@ public final class RecordingSession {
                 segment.speakerID = match.speakerID
                 segment.speakerName = manualRenamesByGroupKey[match.speakerID] ?? match.displayName
             }
+            if isSystemAudioActive, dropEchoes(around: segment) {
+                return
+            }
             record.segments.append(segment)
             callbacks.onSegmentsChanged(record.chronologicalSegments)
             persistSilently()
         case .status(let message):
             callbacks.onStatusMessage(message)
         }
+    }
+
+    /// Without headphones the mic also hears the call through the speakers. Returns true when
+    /// `segment` is such an echo and should not be added. When a system line arrives after its
+    /// echo was already added, the echo is removed instead.
+    private func dropEchoes(around segment: TranscriptSegment) -> Bool {
+        switch segment.speaker {
+        case .you:
+            if EchoFilter.isEcho(segment, of: record.segments.filter { $0.speaker == .others }) {
+                logger.debug("Dropped mic echo of call audio at \(segment.startOffset, privacy: .public)s")
+                return true
+            }
+        case .others:
+            let system = record.segments.filter { $0.speaker == .others } + [segment]
+            let before = record.segments.count
+            record.segments.removeAll {
+                $0.speaker == .you
+                    && abs($0.startOffset - segment.startOffset) < 30
+                    && EchoFilter.isEcho($0, of: system)
+            }
+            if record.segments.count != before {
+                logger.debug("Removed \(before - self.record.segments.count, privacy: .public) mic echo line(s)")
+            }
+        }
+        return false
     }
 
     private func persistSilently() {

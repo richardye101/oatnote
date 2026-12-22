@@ -243,6 +243,10 @@ private struct LiveMiniWaveform: View {
 
 struct TranscriptRowView: View {
     let segment: TranscriptSegment
+    /// Search text to highlight inside this line (empty for none).
+    var highlightQuery: String = ""
+    /// The line a search just jumped to; gets a soft row tint.
+    var isCurrentMatch: Bool = false
     var suggestions: [String] = []
     var canRememberVoice: Bool = false
     var onRenameSpeaker: ((String, String, Bool) -> Void)? = nil
@@ -309,7 +313,9 @@ struct TranscriptRowView: View {
                         .background(Capsule().fill(theme.background))
                 }
 
-                Text(segment.text)
+                Text(highlightQuery.isEmpty
+                     ? AttributedString(segment.text)
+                     : .highlighting(segment.text, query: highlightQuery))
                     .font(.system(size: 13.5))
                     .foregroundStyle(ZDS.textPrimary)
                     .lineSpacing(3.5)
@@ -317,6 +323,15 @@ struct TranscriptRowView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .padding(.vertical, isCurrentMatch ? 6 : 0)
+        .padding(.horizontal, isCurrentMatch ? 8 : 0)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(isCurrentMatch ? ZDS.searchCurrentRow : Color.clear)
+        )
+        .padding(.vertical, isCurrentMatch ? -6 : 0)
+        .padding(.horizontal, isCurrentMatch ? -8 : 0)
+        .animation(.easeOut(duration: 0.2), value: isCurrentMatch)
     }
 }
 

@@ -5,16 +5,18 @@ import SwiftUI
 struct LibraryView: View {
     @Bindable var appState: AppState
     @State private var searchQuery = ""
+    /// Bumped when Return is pressed in the search field, to step to the next match.
+    @State private var searchSubmitCount = 0
+
+    private var activeQuery: String {
+        TextSearch.normalizedQuery(searchQuery)
+    }
 
     private var filteredMeetings: [MeetingRecord] {
-        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let query = activeQuery
         let pastMeetings = appState.savedMeetings.filter { $0.id != appState.activeRecordingID }
         guard !query.isEmpty else { return pastMeetings }
-        return pastMeetings.filter { record in
-            record.title.lowercased().contains(query)
-                || record.notes.lowercased().contains(query)
-                || record.segments.contains { $0.text.lowercased().contains(query) }
-        }
+        return pastMeetings.filter { TextSearch.recordMatches($0, query: query) }
     }
 
     private var isViewingLiveMeeting: Bool {
@@ -101,6 +103,15 @@ struct LibraryView: View {
                 }
             }
             .searchable(text: $searchQuery, prompt: "Search transcripts and notes")
+            .onSubmit(of: .search) { searchSubmitCount += 1 }
+            .onChange(of: activeQuery) { _, query in
+                // Keep the open meeting on a result: if it doesn't match, jump to the first one that does.
+                guard !query.isEmpty, !isViewingLiveMeeting else { return }
+                let results = filteredMeetings
+                if !results.contains(where: { $0.id == appState.selectedMeetingID }), let first = results.first {
+                    appState.selectedMeetingID = first.id
+                }
+            }
             .navigationSplitViewColumnWidth(min: 236, ideal: 262)
             .toolbar {
                 ToolbarItemGroup {
@@ -164,7 +175,12 @@ struct LibraryView: View {
                     if isViewingLiveMeeting {
                         LiveMeetingDetailView(appState: appState)
                     } else if let meeting = selectedSavedMeeting {
-                        MeetingDetailView(appState: appState, record: meeting)
+                        MeetingDetailView(
+                            appState: appState,
+                            record: meeting,
+                            searchQuery: activeQuery,
+                            searchSubmitCount: searchSubmitCount
+                        )
                     } else {
                         VStack(spacing: ZDS.Space.md) {
                             if let error = appState.errorMessage {
@@ -251,6 +267,7 @@ private struct StickyNotesHeaderBar: View {
     @Binding var isPreview: Bool
     let isScrolledPastNotes: Bool
     var saveIndicator: String? = nil
+    var noteMatchCount: Int = 0
     let onTapWhenScrolled: () -> Void
 
     private var collapsedPreview: String? {
@@ -285,6 +302,15 @@ private struct StickyNotesHeaderBar: View {
                         Text("Notes")
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(ZDS.textSecondary)
+
+                        if noteMatchCount > 0 {
+                            Text(noteMatchCount == 1 ? "1 match" : "\(noteMatchCount) matches")
+                                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(ZDS.actionWarningText)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(ZDS.searchMatch))
+                        }
 
                         if showCollapsedLook {
                             if let preview = collapsedPreview {
@@ -623,6 +649,28 @@ private struct AudioMeterPill: View {
 private struct MeetingDetailView: View {
     let appState: AppState
     let record: MeetingRecord
+    var searchQuery: String = ""
+    var searchSubmitCount: Int = 0
+
+    /// Index into `matchingSegmentIDs` of the line the search is focused on.
+    @State private var currentMatchIndex = 0
+    /// Bumped whenever the view should scroll to the current search target.
+    @State private var scrollRequest = 0
+    @State private var flashedSegmentID: UUID?
+
+    private var matchingSegmentIDs: [UUID] {
+        TextSearch.matchingSegmentIDs(in: record, query: searchQuery)
+    }
+
+    private var noteMatchCount: Int {
+        TextSearch.matchCount(of: searchQuery, in: editedNotes)
+    }
+
+    private var currentMatchID: UUID? {
+        let ids = matchingSegmentIDs
+        guard !ids.isEmpty else { return nil }
+        return ids[min(max(currentMatchIndex, 0), ids.count - 1)]
+    }
 
     @State private var loadedRecordID: UUID?
     @State private var editedTitle: String = ""
@@ -666,6 +714,10 @@ private struct MeetingDetailView: View {
                             Text("Attendees: \(record.attendees.joined(separator: ", "))")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(ZDS.textMuted)
+                        }
+
+                        if !searchQuery.isEmpty {
+                            searchMatchBar
                         }
                     }
 
@@ -743,7 +795,8 @@ private struct MeetingDetailView: View {
                                         minHeight: 100,
                                         showHeader: false,
                                         showModeToggle: false,
-                                        externalPreviewBinding: $isPreview
+                                        externalPreviewBinding: $isPreview,
+                                        highlightQuery: searchQuery
                                     )
                                     .id("saved-notes-top")
                                     .onChange(of: editedNotes) { _, _ in scheduleAutoSave() }
@@ -779,6 +832,8 @@ private struct MeetingDetailView: View {
                                         ForEach(record.chronologicalSegments) { segment in
                                             TranscriptRowView(
                                                 segment: segment,
+                                                highlightQuery: searchQuery,
+                                                isCurrentMatch: segment.id == flashedSegmentID,
                                                 suggestions: suggestions,
                                                 canRememberVoice: appState.hasVoiceEmbedding(
                                                     meetingID: record.id,
@@ -794,6 +849,7 @@ private struct MeetingDetailView: View {
                                                     )
                                                 }
                                             )
+                                            .id(segment.id)
                                         }
                                     }
                                 }
@@ -809,6 +865,7 @@ private struct MeetingDetailView: View {
                                 isPreview: $isPreview,
                                 isScrolledPastNotes: isScrolledPastNotes,
                                 saveIndicator: saveIndicator,
+                                noteMatchCount: noteMatchCount,
                                 onTapWhenScrolled: {
                                     withAnimation(.easeOut(duration: 0.22)) {
                                         proxy.scrollTo("saved-notes-top", anchor: .top)
@@ -823,14 +880,117 @@ private struct MeetingDetailView: View {
                 } action: { _, offset in
                     scrollOffset = offset
                 }
+                .onChange(of: scrollRequest) { _, _ in
+                    scrollToCurrentTarget(proxy)
+                }
             }
         }
-        .onAppear { syncFields(from: record) }
+        .onAppear {
+            syncFields(from: record)
+            startSearchNavigation()
+        }
         .onChange(of: record.id) { _, _ in
             flushPendingSave()
             syncFields(from: record)
+            startSearchNavigation()
         }
+        .onChange(of: searchQuery) { _, _ in startSearchNavigation() }
+        .onChange(of: searchSubmitCount) { _, _ in stepMatch(by: 1) }
         .onDisappear { flushPendingSave() }
+    }
+
+    // MARK: - Search navigation
+
+    private var searchMatchBar: some View {
+        let total = matchingSegmentIDs.count
+        return HStack(spacing: ZDS.Space.xs) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(ZDS.actionWarningText)
+            Group {
+                if total > 0 {
+                    Text("\(min(currentMatchIndex, total - 1) + 1) of \(total) in transcript")
+                } else if noteMatchCount > 0 {
+                    Text(noteMatchCount == 1 ? "1 match in notes" : "\(noteMatchCount) matches in notes")
+                } else {
+                    Text("Matches the title only")
+                }
+            }
+            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+            .foregroundStyle(ZDS.actionWarningText)
+
+            if total > 0 && noteMatchCount > 0 {
+                Text(noteMatchCount == 1 ? "and 1 in notes" : "and \(noteMatchCount) in notes")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(ZDS.textMuted)
+            }
+
+            if total > 1 {
+                Button { stepMatch(by: -1) } label: {
+                    Image(systemName: "chevron.up").font(.system(size: 10, weight: .bold))
+                }
+                .buttonStyle(.borderless)
+                .keyboardShortcut("g", modifiers: [.command, .shift])
+                .help("Previous match (Shift-Command-G)")
+
+                Button { stepMatch(by: 1) } label: {
+                    Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold))
+                }
+                .buttonStyle(.borderless)
+                .keyboardShortcut("g", modifiers: .command)
+                .help("Next match (Command-G or Return)")
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(Capsule().fill(ZDS.actionWarningSubtle))
+        .padding(.top, 2)
+    }
+
+    /// Called when a meeting opens or the query changes: focus the first matching line,
+    /// expand the notes if they contain matches, and scroll there.
+    private func startSearchNavigation() {
+        currentMatchIndex = 0
+        guard !searchQuery.isEmpty else {
+            flashedSegmentID = nil
+            return
+        }
+        if noteMatchCount > 0 {
+            isNotesCollapsed = false
+        }
+        scrollRequest += 1
+    }
+
+    private func stepMatch(by delta: Int) {
+        let total = matchingSegmentIDs.count
+        guard total > 0 else {
+            scrollRequest += 1
+            return
+        }
+        currentMatchIndex = ((currentMatchIndex + delta) % total + total) % total
+        scrollRequest += 1
+    }
+
+    private func scrollToCurrentTarget(_ proxy: ScrollViewProxy) {
+        guard !searchQuery.isEmpty else { return }
+        let target: AnyHashable?
+        if let id = currentMatchID {
+            target = id
+        } else if noteMatchCount > 0 {
+            target = "saved-notes-top"
+        } else {
+            target = nil
+        }
+        guard let target else { return }
+
+        flashedSegmentID = currentMatchID
+        // Lazy rows far down may not exist yet on the first pass; a second pass lands precisely.
+        withAnimation(.easeOut(duration: 0.25)) {
+            proxy.scrollTo(target, anchor: .center)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+            proxy.scrollTo(target, anchor: .center)
+        }
     }
 
     private func metadataLabel(_ text: String, systemImage: String) -> some View {

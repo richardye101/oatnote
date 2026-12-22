@@ -34,6 +34,10 @@ public final class AppState {
     public var isBubbleTemporarilyHidden = false {
         didSet { updateFloatingBubbleVisibility() }
     }
+    /// The main window is open (not closed or minimized), even if another app is in front of it.
+    public var isMainWindowOpen = false {
+        didSet { updateFloatingBubbleVisibility() }
+    }
 
     // Active recording / notepad state
     public var isRecording = false
@@ -110,6 +114,15 @@ public final class AppState {
         }
     }
 
+    /// When on, the bubble stays hidden for as long as the Oatnote window is open, even while
+    /// you're in another app. When off, it only hides while Oatnote is the app in front.
+    public var hideBubbleWhileWindowOpen: Bool {
+        didSet {
+            defaults.set(hideBubbleWhileWindowOpen, forKey: Keys.hideBubbleWhileWindowOpen)
+            updateFloatingBubbleVisibility()
+        }
+    }
+
     public var showFloatingBubbleWhileRecording: Bool {
         didSet {
             defaults.set(showFloatingBubbleWhileRecording, forKey: Keys.showFloatingBubble)
@@ -147,6 +160,7 @@ public final class AppState {
         static let detectBrowserMic = "oatnote.detectBrowserMic"
         static let openAppWindowOnRecord = "oatnote.openAppWindowOnRecord"
         static let showFloatingBubble = "oatnote.showFloatingBubble"
+        static let hideBubbleWhileWindowOpen = "oatnote.hideBubbleWhileWindowOpen"
         static let enableSpeakerDiarization = "oatnote.enableSpeakerDiarization"
         static let diarizeMicrophone = "oatnote.diarizeMicrophone"
         static let diarizationSensitivity = "oatnote.diarizationSensitivity"
@@ -168,6 +182,7 @@ public final class AppState {
         self.detectBrowserMicWithoutOutput = defaults.object(forKey: Keys.detectBrowserMic) as? Bool ?? false
         self.openAppWindowOnRecord = defaults.object(forKey: Keys.openAppWindowOnRecord) as? Bool ?? false
         self.showFloatingBubbleWhileRecording = defaults.object(forKey: Keys.showFloatingBubble) as? Bool ?? true
+        self.hideBubbleWhileWindowOpen = defaults.object(forKey: Keys.hideBubbleWhileWindowOpen) as? Bool ?? false
         self.enableSpeakerDiarization = defaults.object(forKey: Keys.enableSpeakerDiarization) as? Bool ?? true
         self.diarizeMicrophone = defaults.object(forKey: Keys.diarizeMicrophone) as? Bool ?? true
         self.diarizationSensitivity = defaults.string(forKey: Keys.diarizationSensitivity)
@@ -269,7 +284,9 @@ public final class AppState {
 
     private func updateFloatingBubbleVisibility() {
         guard isRecording || activeSession != nil else { return }
-        let shouldShow = showFloatingBubbleWhileRecording && !isBubbleTemporarilyHidden && !isMainWindowVisible
+        let hiddenByOpenWindow = hideBubbleWhileWindowOpen && isMainWindowOpen
+        let shouldShow = showFloatingBubbleWhileRecording && !isBubbleTemporarilyHidden
+            && !isMainWindowVisible && !hiddenByOpenWindow
         let desired: FloatingWindowMode = shouldShow ? .recordingBubble : .hidden
         if floatingMode != desired {
             setFloatingMode(desired)

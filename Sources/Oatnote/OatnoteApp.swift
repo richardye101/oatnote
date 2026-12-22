@@ -9,6 +9,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var isFinishingTermination = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Oatnote has a single main window, so drop the tab items from the View menu.
+        NSWindow.allowsAutomaticWindowTabbing = false
         NSApp.setActivationPolicy(.accessory)
         floatingPanelController = FloatingPanelController(appState: appState)
         mainWindowController = MainWindowController(appState: appState)
@@ -53,6 +55,12 @@ struct OatnoteApp: App {
 
         Settings {
             SettingsView(appState: delegate.appState)
+        }
+        .commands {
+            // View menu in the app's main menu bar (shown while the Oatnote window is in front).
+            CommandGroup(after: .toolbar) {
+                FloatingBubbleMenu(appState: delegate.appState)
+            }
         }
     }
 }

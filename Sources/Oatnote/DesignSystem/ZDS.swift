@@ -116,6 +116,15 @@ enum ZDS {
     static let actionWarningSubtle = dynamic(light: Palette.amber100, dark: Palette.amber900)
     static let actionWarningText   = dynamic(light: Palette.amber800, dark: Palette.amber200)
 
+    // Search highlights: every match gets the marker color; the line you're on gets a soft row tint.
+    static let searchMatchNS = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? Palette.amber800.withAlphaComponent(0.85)
+            : Palette.amber200
+    }
+    static let searchMatch = Color(nsColor: searchMatchNS)
+    static let searchCurrentRow = dynamic(light: Palette.amber100, dark: Palette.amber900.withAlphaComponent(0.55))
+
     static let accentSubtle = dynamic(light: Palette.violet100, dark: Palette.violet900)
     static let accentText   = dynamic(light: Palette.violet700, dark: Palette.violet200)
 

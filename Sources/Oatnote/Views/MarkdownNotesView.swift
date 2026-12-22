@@ -1,4 +1,5 @@
 import AppKit
+import OatnoteCore
 import SwiftUI
 
 /// Borderless, auto-growing Markdown notes editor with live inline typography styling
@@ -12,6 +13,8 @@ struct MarkdownNotesView: View {
     var showModeToggle: Bool = true
     var isSavingIndicator: String? = nil
     var externalPreviewBinding: Binding<Bool>? = nil
+    /// Search text to highlight in the notes (display only, never saved).
+    var highlightQuery: String = ""
 
     @State private var localIsPreview = false
 
@@ -50,13 +53,14 @@ struct MarkdownNotesView: View {
             }
 
             if isPreview {
-                MarkdownRenderedPreview(text: $text)
+                MarkdownRenderedPreview(text: $text, highlightQuery: highlightQuery)
                     .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .topLeading)
             } else {
                 GrowingMarkdownEditor(
                     text: $text,
                     placeholder: placeholder,
-                    minHeight: minHeight
+                    minHeight: minHeight,
+                    highlightQuery: highlightQuery
                 )
             }
         }
@@ -69,6 +73,7 @@ private struct GrowingMarkdownEditor: NSViewRepresentable {
     @Binding var text: String
     let placeholder: String
     let minHeight: CGFloat
+    var highlightQuery: String = ""
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -77,12 +82,17 @@ private struct GrowingMarkdownEditor: NSViewRepresentable {
     func makeNSView(context: Context) -> MarkdownEditorContainerView {
         let container = MarkdownEditorContainerView(placeholder: placeholder)
         container.textView.delegate = context.coordinator
+        container.textView.searchQuery = highlightQuery
         container.setText(text)
         return container
     }
 
     func updateNSView(_ nsView: MarkdownEditorContainerView, context: Context) {
         context.coordinator.parent = self
+        if nsView.textView.searchQuery != highlightQuery {
+            nsView.textView.searchQuery = highlightQuery
+            nsView.textView.applyMarkdownHighlighting()
+        }
         if nsView.textView.string != text {
             nsView.setText(text)
         }
@@ -210,6 +220,8 @@ final class MarkdownEditorContainerView: NSView {
 
 final class MarkdownTextView: NSTextView {
     weak var enclosingContainer: MarkdownEditorContainerView?
+    /// Search matches are painted as a background attribute after Markdown styling; the string is untouched.
+    var searchQuery: String = ""
 
     override func didChangeText() {
         super.didChangeText()
@@ -220,6 +232,14 @@ final class MarkdownTextView: NSTextView {
         guard let storage = textStorage else { return }
         let savedSelection = selectedRanges
         MarkdownHighlighter.highlight(storage)
+        if !searchQuery.isEmpty {
+            let text = storage.string
+            storage.beginEditing()
+            for match in TextSearch.ranges(of: searchQuery, in: text) {
+                storage.addAttribute(.backgroundColor, value: ZDS.searchMatchNS, range: NSRange(match, in: text))
+            }
+            storage.endEditing()
+        }
         selectedRanges = savedSelection
         typingAttributes = MarkdownHighlighter.baseAttributes()
     }
@@ -445,6 +465,7 @@ private enum MarkdownHighlighter {
 
 private struct MarkdownRenderedPreview: View {
     @Binding var text: String
+    var highlightQuery: String = ""
 
     private var lines: [String] {
         text.components(separatedBy: .newlines)
@@ -520,9 +541,11 @@ private struct MarkdownRenderedPreview: View {
             markdown: raw,
             options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         ) {
-            return Text(attributed)
+            var styled = attributed
+            styled.highlightSearchMatches(of: highlightQuery)
+            return Text(styled)
         }
-        return Text(raw)
+        return Text(AttributedString.highlighting(raw, query: highlightQuery))
     }
 
     private func toggleCheckbox(at lineIndex: Int) {
