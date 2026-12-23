@@ -445,7 +445,7 @@ public final class RecordingSession {
             case .you: volatileYou = text
             case .others: volatileOthers = text
             }
-            callbacks.onVolatileChanged(volatileYou, volatileOthers)
+            callbacks.onVolatileChanged(displayedVolatileYou, volatileOthers)
         case .finalized(var segment):
             if shouldDiarize(segment.speaker),
                let match = SpeakerAlignment.match(
@@ -465,6 +465,16 @@ public final class RecordingSession {
         case .status(let message):
             callbacks.onStatusMessage(message)
         }
+    }
+
+    /// The mic's live preview, blank while it only repeats the call coming out of the speakers.
+    private var displayedVolatileYou: String {
+        guard isSystemAudioActive, !volatileYou.isEmpty else { return volatileYou }
+        let recentStart = record.durationSeconds - 8
+        let recentSystem = record.segments
+            .filter { $0.speaker == .others && $0.endOffset >= recentStart }
+            .map(\.text)
+        return EchoFilter.isEcho(text: volatileYou, of: [volatileOthers] + recentSystem) ? "" : volatileYou
     }
 
     /// Without headphones the mic also hears the call through the speakers. Returns true when

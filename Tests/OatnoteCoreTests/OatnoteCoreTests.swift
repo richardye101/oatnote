@@ -192,6 +192,13 @@ struct OatnoteCoreTests {
         let cleaned = EchoFilter.removingEchoes(from: system + [echo, merged, seg(.you, "I miss him.", 69, 70)])
         #expect(cleaned.filter { $0.speaker == .others }.count == system.count)
         #expect(cleaned.filter { $0.speaker == .you }.map(\.text) == ["I miss him."])
+
+        // Live preview text: the mic preview repeating the call preview is hidden.
+        let othersLive = "So yeah, it's mainly just that, but um and I was talking to Parker and like basically we just need to show that all these machines that are available"
+        #expect(EchoFilter.isEcho(text: othersLive, of: [othersLive]))
+        #expect(EchoFilter.isEcho(text: "So yeah, it's mainly just that, but um", of: ["I actually know you don't have contact in that.", othersLive]))
+        #expect(!EchoFilter.isEcho(text: "Sure, I can share the dashboard link after this.", of: [othersLive]))
+        #expect(!EchoFilter.isEcho(text: othersLive, of: []))
     }
 
     @Test("MeetingAppCatalog matches dedicated apps, helper subprocesses, and video URLs")

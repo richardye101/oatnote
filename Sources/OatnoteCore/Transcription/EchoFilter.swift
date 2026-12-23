@@ -20,18 +20,28 @@ public enum EchoFilter {
         let micWords = words(in: mic.text)
         guard !micWords.isEmpty else { return false }
 
-        let isShort = micWords.count <= shortLineWordCount
-        let pad = isShort ? shortWindow : window
+        let pad = micWords.count <= shortLineWordCount ? shortWindow : window
         let nearby = systemSegments.filter {
             $0.speaker == .others
                 && $0.startOffset <= mic.endOffset + pad
                 && $0.endOffset >= mic.startOffset - pad
         }
         guard !nearby.isEmpty else { return false }
+        return wordsAreEcho(micWords, of: nearby.map(\.text))
+    }
 
+    /// Same test for live preview text, which has no timing yet: `systemTexts` should be the
+    /// call's in-progress text plus its most recent finished lines.
+    public static func isEcho(text micText: String, of systemTexts: [String]) -> Bool {
+        let micWords = words(in: micText)
+        guard !micWords.isEmpty, !systemTexts.isEmpty else { return false }
+        return wordsAreEcho(micWords, of: systemTexts)
+    }
+
+    private static func wordsAreEcho(_ micWords: [String], of systemTexts: [String]) -> Bool {
         var available: [String: Int] = [:]
-        for segment in nearby {
-            for word in words(in: segment.text) { available[word, default: 0] += 1 }
+        for text in systemTexts {
+            for word in words(in: text) { available[word, default: 0] += 1 }
         }
         var covered = 0
         for word in micWords where (available[word] ?? 0) > 0 {
@@ -39,7 +49,7 @@ public enum EchoFilter {
             covered += 1
         }
         let coverage = Double(covered) / Double(micWords.count)
-        return isShort ? coverage >= 1 : coverage >= coverageThreshold
+        return micWords.count <= shortLineWordCount ? coverage >= 1 : coverage >= coverageThreshold
     }
 
     /// The record's lines with every mic echo removed. System lines are kept as they are.

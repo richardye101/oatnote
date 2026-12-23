@@ -370,6 +370,9 @@ private struct LiveMeetingDetailView: View {
     @State private var isNotesCollapsed = false
     @State private var isPreview = false
     @State private var scrollOffset: CGFloat = 0
+    /// True while the transcript should follow new lines. Turns off when you scroll up and back
+    /// on once you scroll to the bottom again.
+    @State private var isFollowingLive = true
 
     private var isScrolledPastNotes: Bool {
         scrollOffset > 72
@@ -553,23 +556,63 @@ private struct LiveMeetingDetailView: View {
                         }
                     }
                 }
-                .onScrollGeometryChange(for: CGFloat.self) { geo in
-                    geo.contentOffset.y + geo.contentInsets.top
-                } action: { _, offset in
-                    scrollOffset = offset
-                }
-                .onChange(of: appState.liveSegments.count) { _, _ in
-                    if let lastID = appState.liveSegments.last?.id {
-                        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(lastID, anchor: .bottom) }
+                .onScrollGeometryChange(for: LiveScrollMetrics.self) { geo in
+                    LiveScrollMetrics(
+                        offset: geo.contentOffset.y + geo.contentInsets.top,
+                        distanceFromBottom: geo.contentSize.height + geo.contentInsets.bottom - geo.visibleRect.maxY
+                    )
+                } action: { old, new in
+                    scrollOffset = new.offset
+                    // New lines only grow the content, so moving up can only be you scrolling.
+                    if new.offset < old.offset - 2 && new.distanceFromBottom > 40 {
+                        isFollowingLive = false
+                    } else if new.distanceFromBottom <= 40 {
+                        isFollowingLive = true
                     }
                 }
+                .onChange(of: appState.liveSegments.count) { _, _ in
+                    guard isFollowingLive, let lastID = appState.liveSegments.last?.id else { return }
+                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(lastID, anchor: .bottom) }
+                }
                 .onChange(of: appState.volatileYou) { _, text in
-                    if !text.isEmpty { proxy.scrollTo("live-volatile-you", anchor: .bottom) }
+                    if isFollowingLive, !text.isEmpty { proxy.scrollTo("live-volatile-you", anchor: .bottom) }
                 }
                 .onChange(of: appState.volatileOthers) { _, text in
-                    if !text.isEmpty { proxy.scrollTo("live-volatile-others", anchor: .bottom) }
+                    if isFollowingLive, !text.isEmpty { proxy.scrollTo("live-volatile-others", anchor: .bottom) }
                 }
+                .overlay(alignment: .bottom) {
+                    if !isFollowingLive && !appState.liveSegments.isEmpty {
+                        Button {
+                            isFollowingLive = true
+                            withAnimation(.easeOut(duration: 0.25)) { scrollToLiveEnd(proxy) }
+                        } label: {
+                            Label("Jump to latest", systemImage: "arrow.down")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(ZDS.textPrimary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(Capsule().fill(ZDS.surfaceRaised))
+                                .overlay(Capsule().strokeBorder(ZDS.borderDefault, lineWidth: 0.75))
+                                .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.bottom, ZDS.Space.lg)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
+                }
+                .animation(.easeOut(duration: 0.18), value: isFollowingLive)
             }
+        }
+    }
+
+    private func scrollToLiveEnd(_ proxy: ScrollViewProxy) {
+        if !appState.volatileOthers.isEmpty {
+            proxy.scrollTo("live-volatile-others", anchor: .bottom)
+        } else if !appState.volatileYou.isEmpty {
+            proxy.scrollTo("live-volatile-you", anchor: .bottom)
+        } else if let lastID = appState.liveSegments.last?.id {
+            proxy.scrollTo(lastID, anchor: .bottom)
         }
     }
 
@@ -1048,4 +1091,10 @@ private struct MeetingDetailView: View {
         guard let targetID = loadedRecordID else { return }
         appState.updateTitleAndNotes(forMeetingID: targetID, title: editedTitle, notes: editedNotes)
     }
+}
+
+/// Where the live transcript is scrolled, used to decide whether it should follow new lines.
+private struct LiveScrollMetrics: Equatable {
+    var offset: CGFloat
+    var distanceFromBottom: CGFloat
 }
