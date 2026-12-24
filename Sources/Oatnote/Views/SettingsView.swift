@@ -83,6 +83,14 @@ struct SettingsView: View {
                     )
                 }
 
+                settingsSection("Audio") {
+                    settingsToggleRow(
+                        title: "Cancel speaker echo",
+                        detail: "Keeps call audio from your speakers out of your mic, so lines aren't transcribed twice. Applies to the next recording.",
+                        isOn: $appState.cancelSpeakerEcho
+                    )
+                }
+
                 settingsSection("Speaker recognition") {
                     settingsToggleRow(
                         title: "Identify speakers on-device",
@@ -163,6 +171,10 @@ struct SettingsView: View {
                                         .font(.system(size: 13, weight: .medium))
                                         .foregroundStyle(ZDS.textPrimary)
                                     Spacer()
+                                    Text(vp.samples.count == 1 ? "1 sample" : "\(vp.samples.count) samples")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(ZDS.textMuted)
+                                        .help("Each time you rename this person with Remember voice on, another sample is kept, up to \(VoiceprintStore.maxSamples).")
                                     ZDSButton(
                                         systemImage: "trash",
                                         variant: .ghost,

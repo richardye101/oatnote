@@ -91,6 +91,11 @@ struct LibraryView: View {
                                     } label: {
                                         Label("Reveal in Finder", systemImage: "folder")
                                     }
+                                    Button {
+                                        appState.copyPath(fileURL)
+                                    } label: {
+                                        Label("Copy File Path", systemImage: "link")
+                                    }
                                 }
                                 Divider()
                                 Button(role: .destructive) {
@@ -415,6 +420,10 @@ private struct LiveMeetingDetailView: View {
                     ZDSButton("Stop", systemImage: "stop.fill", variant: .danger) {
                         appState.stopRecording()
                     }
+
+                    if let fileURL = appState.activeFileURL {
+                        NoteFileMenu(appState: appState, fileURL: fileURL)
+                    }
                 }
 
                 HStack(spacing: ZDS.Space.lg) {
@@ -425,16 +434,6 @@ private struct LiveMeetingDetailView: View {
                         tint: appState.isSystemAudioActive ? ZDS.accentText : ZDS.textDisabled
                     )
                     Spacer()
-                    if let fileURL = appState.activeFileURL {
-                        ZDSButton(
-                            "Markdown file",
-                            systemImage: "doc.text",
-                            variant: .ghost,
-                            helpText: fileURL.lastPathComponent
-                        ) {
-                            appState.revealInFinder(fileURL)
-                        }
-                    }
                 }
                 .padding(.top, ZDS.Space.sm)
 
@@ -536,10 +535,15 @@ private struct LiveMeetingDetailView: View {
                                         }
                                     }
                                 }
+
+                                // Breathing room under the newest line. Following the live transcript
+                                // scrolls to this, so the last line never sits on the window's edge.
+                                Color.clear
+                                    .frame(height: Self.liveBottomSpace)
+                                    .id(Self.liveEndID)
                             }
                             .frame(maxWidth: 680, alignment: .leading)
                             .padding(.horizontal, ZDS.Space.xxxl)
-                            .padding(.bottom, ZDS.Space.xxxl)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         } header: {
                             StickyNotesHeaderBar(
@@ -571,14 +575,14 @@ private struct LiveMeetingDetailView: View {
                     }
                 }
                 .onChange(of: appState.liveSegments.count) { _, _ in
-                    guard isFollowingLive, let lastID = appState.liveSegments.last?.id else { return }
-                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(lastID, anchor: .bottom) }
+                    guard isFollowingLive else { return }
+                    withAnimation(.easeOut(duration: 0.2)) { scrollToLiveEnd(proxy) }
                 }
-                .onChange(of: appState.volatileYou) { _, text in
-                    if isFollowingLive, !text.isEmpty { proxy.scrollTo("live-volatile-you", anchor: .bottom) }
+                .onChange(of: appState.volatileYou) { _, _ in
+                    if isFollowingLive { scrollToLiveEnd(proxy) }
                 }
-                .onChange(of: appState.volatileOthers) { _, text in
-                    if isFollowingLive, !text.isEmpty { proxy.scrollTo("live-volatile-others", anchor: .bottom) }
+                .onChange(of: appState.volatileOthers) { _, _ in
+                    if isFollowingLive { scrollToLiveEnd(proxy) }
                 }
                 .overlay(alignment: .bottom) {
                     if !isFollowingLive && !appState.liveSegments.isEmpty {
@@ -606,14 +610,11 @@ private struct LiveMeetingDetailView: View {
         }
     }
 
+    private static let liveEndID = "live-transcript-end"
+    private static let liveBottomSpace: CGFloat = 72
+
     private func scrollToLiveEnd(_ proxy: ScrollViewProxy) {
-        if !appState.volatileOthers.isEmpty {
-            proxy.scrollTo("live-volatile-others", anchor: .bottom)
-        } else if !appState.volatileYou.isEmpty {
-            proxy.scrollTo("live-volatile-you", anchor: .bottom)
-        } else if let lastID = appState.liveSegments.last?.id {
-            proxy.scrollTo(lastID, anchor: .bottom)
-        }
+        proxy.scrollTo(Self.liveEndID, anchor: .bottom)
     }
 
     private var liveSpeakerSuggestions: [String] {
@@ -794,21 +795,7 @@ private struct MeetingDetailView: View {
                             }
                         }
 
-                        if let fileURL = record.fileURL {
-                            ZDSButton(
-                                systemImage: "folder",
-                                variant: .ghost,
-                                helpText: "Reveal Markdown file in Finder"
-                            ) {
-                                appState.revealInFinder(fileURL)
-                            }
-                        }
-
-                        ZDSButton(
-                            systemImage: "trash",
-                            variant: .ghost,
-                            helpText: "Delete transcript"
-                        ) {
+                        NoteFileMenu(appState: appState, fileURL: record.fileURL) {
                             appState.deleteMeeting(record)
                         }
                     }
@@ -1097,4 +1084,61 @@ private struct MeetingDetailView: View {
 private struct LiveScrollMetrics: Equatable {
     var offset: CGFloat
     var distanceFromBottom: CGFloat
+}
+
+// MARK: - Note File Menu
+
+/// A note's file actions behind one "More" button, so the header holds only the main controls.
+/// After Copy File Path the button shows a checkmark for a moment.
+struct NoteFileMenu: View {
+    let appState: AppState
+    let fileURL: URL?
+    var onDelete: (() -> Void)? = nil
+
+    @State private var isHovering = false
+    @State private var pathCopied = false
+
+    var body: some View {
+        Menu {
+            if let fileURL {
+                Button {
+                    appState.revealInFinder(fileURL)
+                } label: {
+                    Label("Reveal in Finder", systemImage: "folder")
+                }
+                Button {
+                    appState.copyPath(fileURL)
+                    pathCopied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                        pathCopied = false
+                    }
+                } label: {
+                    Label("Copy File Path", systemImage: "doc.on.doc")
+                }
+            }
+            if let onDelete {
+                if fileURL != nil { Divider() }
+                Button(role: .destructive, action: onDelete) {
+                    Label("Delete", systemImage: "trash")
+                }
+            }
+        } label: {
+            Image(systemName: pathCopied ? "checkmark" : "ellipsis")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(isHovering || pathCopied ? ZDS.textPrimary : ZDS.textMuted)
+                .frame(width: 28, height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: ZDS.Radius.md, style: .continuous)
+                        .fill(isHovering ? ZDS.surfaceHover : .clear)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: ZDS.Radius.md, style: .continuous))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .onHover { isHovering = $0 }
+        .help(pathCopied ? "Path copied" : "More")
+        .accessibilityLabel("More")
+    }
 }

@@ -38,6 +38,13 @@ public final class LocalTranscriber: @unchecked Sendable {
     private var analyzer: SpeechAnalyzer?
     private var transcriber: SpeechTranscriber?
     private var converter: PCMBufferConverter?
+
+    /// The result's text, trimmed, or empty when it has no words. Near-silent audio (such as the
+    /// mic after echo cancellation removes the call) can come back as a lone ".".
+    public static func spokenText(_ raw: String) -> String {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.contains { $0.isLetter || $0.isNumber } ? text : ""
+    }
     private var inputContinuation: AsyncStream<AnalyzerInput>.Continuation?
     private var resultsTask: Task<Void, Never>?
     private var sessionStartDate: Date = Date()
@@ -104,8 +111,7 @@ public final class LocalTranscriber: @unchecked Sendable {
         let resultsTask = Task {
             do {
                 for try await result in transcriber.results {
-                    let text = String(result.text.characters)
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let text = Self.spokenText(String(result.text.characters))
                     if result.isFinal {
                         guard !text.isEmpty else {
                             onUpdate(.volatile(speaker: speaker, text: ""))

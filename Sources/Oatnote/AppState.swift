@@ -19,6 +19,7 @@ public final class AppState {
 
     public let store: TranscriptStore
     public let voiceprintStore: VoiceprintStore
+    public let meetingVoiceStore: MeetingVoiceStore
     private let updateChecker = UpdateChecker()
     private var updateTimer: Timer?
     private var detector: MeetingDetector?
@@ -65,7 +66,8 @@ public final class AppState {
     // Local library & speaker voiceprint state
     public var savedMeetings: [MeetingRecord] = []
     public var savedVoiceprints: [SavedVoiceprint] = []
-    private var cachedEmbeddingsByMeeting: [UUID: [String: [Float]]] = [:]
+    /// Each meeting's speaker voices, loaded from `meetingVoiceStore` on first use.
+    private var voicesByMeeting: [UUID: [String: MeetingVoice]] = [:]
 
     // Feedback banners
     public var statusMessage: String?
@@ -89,6 +91,8 @@ public final class AppState {
             defaults.set(storageDirectory.path, forKey: Keys.storagePath)
             try? store.setDirectory(storageDirectory)
             voiceprintStore.setDirectory(storageDirectory)
+            meetingVoiceStore.setDirectory(storageDirectory)
+            voicesByMeeting = [:]
             reloadSavedMeetings()
             reloadVoiceprints()
         }
@@ -145,6 +149,12 @@ public final class AppState {
         }
     }
 
+    public var cancelSpeakerEcho: Bool {
+        didSet {
+            defaults.set(cancelSpeakerEcho, forKey: Keys.cancelSpeakerEcho)
+        }
+    }
+
     public var diarizationSensitivity: DiarizationSensitivity {
         didSet {
             defaults.set(diarizationSensitivity.rawValue, forKey: Keys.diarizationSensitivity)
@@ -164,6 +174,7 @@ public final class AppState {
         static let enableSpeakerDiarization = "oatnote.enableSpeakerDiarization"
         static let diarizeMicrophone = "oatnote.diarizeMicrophone"
         static let diarizationSensitivity = "oatnote.diarizationSensitivity"
+        static let cancelSpeakerEcho = "oatnote.cancelSpeakerEcho"
     }
 
     public init() {
@@ -176,6 +187,7 @@ public final class AppState {
         self.storageDirectory = initialDir
         self.store = TranscriptStore(directory: initialDir)
         self.voiceprintStore = VoiceprintStore(directory: initialDir)
+        self.meetingVoiceStore = MeetingVoiceStore(directory: initialDir)
 
         let defaults = UserDefaults.standard
         self.detectMicrophoneApps = defaults.object(forKey: Keys.detectMic) as? Bool ?? true
@@ -185,6 +197,7 @@ public final class AppState {
         self.hideBubbleWhileWindowOpen = defaults.object(forKey: Keys.hideBubbleWhileWindowOpen) as? Bool ?? false
         self.enableSpeakerDiarization = defaults.object(forKey: Keys.enableSpeakerDiarization) as? Bool ?? true
         self.diarizeMicrophone = defaults.object(forKey: Keys.diarizeMicrophone) as? Bool ?? true
+        self.cancelSpeakerEcho = defaults.object(forKey: Keys.cancelSpeakerEcho) as? Bool ?? true
         self.diarizationSensitivity = defaults.string(forKey: Keys.diarizationSensitivity)
             .flatMap(DiarizationSensitivity.init(rawValue:)) ?? .balanced
 
@@ -394,9 +407,11 @@ public final class AppState {
             record: record,
             store: store,
             voiceprintStore: voiceprintStore,
+            meetingVoiceStore: meetingVoiceStore,
             enableDiarization: enableSpeakerDiarization,
             diarizeMicrophone: diarizeMicrophone,
             diarizationSensitivity: diarizationSensitivity,
+            cancelSpeakerEcho: cancelSpeakerEcho,
             callbacks: RecordingSession.Callbacks(
                 onSegmentsChanged: { [weak self] segments in
                     self?.liveSegments = segments
@@ -507,16 +522,8 @@ public final class AppState {
         session.updateNotes(activeNotes)
 
         let finalRecord = await session.stop()
-        let embeddings = await session.capturedEmbeddings()
-        if !embeddings.isEmpty {
-            var keyed = embeddings
-            for seg in finalRecord.segments {
-                if let sid = seg.speakerID, let vec = embeddings[sid] {
-                    keyed[seg.displaySpeakerName] = vec
-                }
-            }
-            self.cachedEmbeddingsByMeeting[finalRecord.id] = keyed
-        }
+        // The session saved the voices on stop; drop any stale copy so the next read loads them.
+        voicesByMeeting[finalRecord.id] = nil
         self.isRecording = false
         self.isPaused = false
         self.isSystemAudioActive = false
@@ -626,8 +633,15 @@ public final class AppState {
         if let activeID = activeRecordingID, activeID == meetingID {
             return enableSpeakerDiarization
         }
-        guard let meetingID, let map = cachedEmbeddingsByMeeting[meetingID] else { return false }
-        return map[groupKey] != nil
+        guard let meetingID else { return false }
+        return voices(forMeeting: meetingID)[groupKey] != nil
+    }
+
+    private func voices(forMeeting meetingID: UUID) -> [String: MeetingVoice] {
+        if let cached = voicesByMeeting[meetingID] { return cached }
+        let loaded = meetingVoiceStore.load(meetingID)
+        voicesByMeeting[meetingID] = loaded
+        return loaded
     }
 
     public func renameLiveSpeaker(groupKey: String, to newName: String, rememberVoice: Bool) {
@@ -658,9 +672,18 @@ public final class AppState {
         }
         saveEditedMeeting(latest)
 
-        if rememberVoice, let vec = cachedEmbeddingsByMeeting[meetingID]?[groupKey] {
-            _ = try? voiceprintStore.upsert(name: trimmed, embedding: vec)
-            cachedEmbeddingsByMeeting[meetingID]?[trimmed] = vec
+        if rememberVoice, var voice = voices(forMeeting: meetingID)[groupKey] {
+            if let learned = try? voiceprintStore.learn(
+                name: trimmed,
+                embedding: voice.embedding,
+                correcting: voice.matchedVoiceprintID
+            ) {
+                // Renaming this speaker again should correct the voice just learned, not the old match.
+                voice.matchedVoiceprintID = learned.id
+            }
+            if let all = try? meetingVoiceStore.merge([trimmed: voice], into: meetingID) {
+                voicesByMeeting[meetingID] = all
+            }
             reloadVoiceprints()
         }
     }
@@ -718,6 +741,8 @@ public final class AppState {
     public func deleteMeeting(_ record: MeetingRecord) {
         do {
             try store.delete(record)
+            meetingVoiceStore.delete(record.id)
+            voicesByMeeting[record.id] = nil
             savedMeetings.removeAll { $0.id == record.id }
             if selectedMeetingID == record.id {
                 selectedMeetingID = savedMeetings.first?.id
@@ -734,6 +759,12 @@ public final class AppState {
 
     public func revealInFinder(_ url: URL) {
         NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    /// Puts the note's full local path on the clipboard, e.g. to hand the file to another tool.
+    public func copyPath(_ url: URL) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(url.path, forType: .string)
     }
 
     public func chooseStorageFolder() {

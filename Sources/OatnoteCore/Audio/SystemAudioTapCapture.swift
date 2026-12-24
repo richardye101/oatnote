@@ -306,13 +306,22 @@ public final class SystemAudioTapCapture: @unchecked Sendable {
         try? AudioHardwareSystem.shared.defaultOutputDevice?.uid
     }
 
-    private static func copyAudioBufferList(
+    /// Copies the tap's samples out of the aggregate device's input.
+    ///
+    /// The aggregate lists its sub-device's input streams ahead of the tap. The output device
+    /// normally has none, but while voice processing runs (Oatnote's echo cancellation, or another
+    /// app's) the built-in speakers expose a 6-channel stream, so the tap's buffers are taken from
+    /// the end of the list rather than the start.
+    public static func copyAudioBufferList(
         _ bufferListPtr: UnsafePointer<AudioBufferList>,
         format: AVAudioFormat,
         bytesPerFrame: Int
     ) -> AVAudioPCMBuffer? {
         let bufferList = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: bufferListPtr))
-        guard let firstBuffer = bufferList.first, firstBuffer.mDataByteSize > 0 else {
+        let tapBufferCount = format.isInterleaved ? 1 : Int(format.channelCount)
+        guard bufferList.count >= tapBufferCount else { return nil }
+        let tapBuffers = Array(bufferList.suffix(tapBufferCount))
+        guard let firstBuffer = tapBuffers.first, firstBuffer.mDataByteSize > 0 else {
             return nil
         }
 
@@ -324,10 +333,10 @@ public final class SystemAudioTapCapture: @unchecked Sendable {
         pcmBuffer.frameLength = frameCount
 
         let dstList = UnsafeMutableAudioBufferListPointer(pcmBuffer.mutableAudioBufferList)
-        let copyCount = min(bufferList.count, dstList.count)
+        let copyCount = min(tapBuffers.count, dstList.count)
         for idx in 0..<copyCount {
-            guard let srcData = bufferList[idx].mData, let dstData = dstList[idx].mData else { continue }
-            let byteCount = min(Int(bufferList[idx].mDataByteSize), Int(dstList[idx].mDataByteSize))
+            guard let srcData = tapBuffers[idx].mData, let dstData = dstList[idx].mData else { continue }
+            let byteCount = min(Int(tapBuffers[idx].mDataByteSize), Int(dstList[idx].mDataByteSize))
             if byteCount > 0 {
                 memcpy(dstData, srcData, byteCount)
                 dstList[idx].mDataByteSize = UInt32(byteCount)

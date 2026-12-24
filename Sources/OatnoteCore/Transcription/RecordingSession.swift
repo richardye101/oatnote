@@ -40,12 +40,13 @@ public final class RecordingSession {
     private let logger = Logger(subsystem: "com.oatnote.app", category: "RecordingSession")
     private let store: TranscriptStore
     private let voiceprintStore: VoiceprintStore
+    private let meetingVoiceStore: MeetingVoiceStore?
     private let enableDiarization: Bool
     private let diarizeMicrophone: Bool
     private let diarizationSensitivity: DiarizationSensitivity
     private let callbacks: Callbacks
 
-    private let micCapture = MicrophoneCapture()
+    private let micCapture: MicrophoneCapture
     private let systemCapture = SystemAudioTapCapture()
     private var micTranscriber = LocalTranscriber(speaker: .you)
     private var systemTranscriber = LocalTranscriber(speaker: .others)
@@ -71,15 +72,19 @@ public final class RecordingSession {
         record: MeetingRecord,
         store: TranscriptStore,
         voiceprintStore: VoiceprintStore,
+        meetingVoiceStore: MeetingVoiceStore? = nil,
         enableDiarization: Bool = true,
         diarizeMicrophone: Bool = true,
         diarizationSensitivity: DiarizationSensitivity = .balanced,
+        cancelSpeakerEcho: Bool = true,
         callbacks: Callbacks
     ) {
+        self.micCapture = MicrophoneCapture(echoCancellation: cancelSpeakerEcho)
         self.record = record
         self.accumulatedDuration = max(0, record.durationSeconds)
         self.store = store
         self.voiceprintStore = voiceprintStore
+        self.meetingVoiceStore = meetingVoiceStore
         self.enableDiarization = enableDiarization
         self.diarizeMicrophone = diarizeMicrophone
         self.diarizationSensitivity = diarizationSensitivity
@@ -114,13 +119,40 @@ public final class RecordingSession {
             persistSilently()
         }
 
-        if rememberVoice, let embedding = await speakerDiarizer.embedding(forSpeakerID: groupKey) {
-            _ = try? voiceprintStore.upsert(name: trimmed, embedding: embedding)
+        if rememberVoice, let voice = await speakerDiarizer.voice(forSpeakerID: groupKey) {
+            _ = try? voiceprintStore.learn(
+                name: trimmed,
+                embedding: voice.embedding,
+                correcting: voice.matchedVoiceprintID
+            )
         }
+        persistVoices()
     }
 
-    public func capturedEmbeddings() async -> [String: [Float]] {
-        await speakerDiarizer.allEmbeddings()
+    /// Every speaker heard so far, keyed by speaker ID, current name, and the name each transcript
+    /// line shows (which is how lines are grouped once the meeting is reopened from Markdown).
+    public func capturedVoices() async -> [String: MeetingVoice] {
+        var voices = await speakerDiarizer.allVoices()
+        for segment in record.segments {
+            if let id = segment.speakerID, let voice = voices[id] {
+                voices[segment.displaySpeakerName] = voice
+            }
+        }
+        return voices
+    }
+
+    /// Saves the speakers' voices next to the meeting, so renaming them later can still teach Oatnote.
+    private func persistVoices() {
+        guard enableDiarization, let meetingVoiceStore else { return }
+        let meetingID = record.id
+        Task { [weak self] in
+            guard let voices = await self?.capturedVoices(), !voices.isEmpty else { return }
+            do {
+                try meetingVoiceStore.merge(voices, into: meetingID)
+            } catch {
+                self?.logger.warning("Could not save meeting voices: \(error.localizedDescription, privacy: .public)")
+            }
+        }
     }
 
     public func start() async throws {
@@ -214,6 +246,12 @@ public final class RecordingSession {
         callbacks.onSegmentsChanged(record.chronologicalSegments)
 
         persistSilently()
+        if enableDiarization, let meetingVoiceStore {
+            let voices = await capturedVoices()
+            if !voices.isEmpty {
+                _ = try? meetingVoiceStore.merge(voices, into: record.id)
+            }
+        }
         callbacks.onStatusMessage(nil)
         return record
     }
@@ -435,6 +473,7 @@ public final class RecordingSession {
         if autosaveCounter >= 67 {
             autosaveCounter = 0
             persistSilently()
+            persistVoices()
         }
     }
 

@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreAudio
 import Foundation
 import OatnoteCore
 import Testing
@@ -133,6 +134,152 @@ struct OatnoteCoreTests {
         #expect(unknownRate.sampleRate == 48_000)
         tap.mSampleRate = 44_100
         #expect(SystemAudioTapCapture.makeDeliveryFormat(tapFormat: tap, deviceSampleRate: 0)?.sampleRate == 44_100)
+    }
+
+    @Test("SystemAudioTapCapture reads the tap's samples when the output device adds its own input stream first")
+    func tapReadsTapStreamNotSubDeviceStream() throws {
+        // With voice processing running, the built-in speakers expose a 6-channel input stream, and the
+        // aggregate device lists it ahead of the tap: [speakers 6 ch, tap 1 ch].
+        let frames = 512
+        let speakerSamples = UnsafeMutablePointer<Float>.allocate(capacity: frames * 6)
+        let tapSamples = UnsafeMutablePointer<Float>.allocate(capacity: frames)
+        defer { speakerSamples.deallocate(); tapSamples.deallocate() }
+        speakerSamples.initialize(repeating: 0.9, count: frames * 6)
+        tapSamples.initialize(repeating: 0.25, count: frames)
+
+        let list = AudioBufferList.allocate(maximumBuffers: 2)
+        defer { free(list.unsafeMutablePointer) }
+        list[0] = AudioBuffer(mNumberChannels: 6, mDataByteSize: UInt32(frames * 6 * 4), mData: speakerSamples)
+        list[1] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(frames * 4), mData: tapSamples)
+
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        let buffer = try #require(SystemAudioTapCapture.copyAudioBufferList(list.unsafePointer, format: format, bytesPerFrame: 4))
+        #expect(buffer.frameLength == AVAudioFrameCount(frames))
+        let samples = try #require(buffer.floatChannelData?[0])
+        #expect(samples[0] == 0.25)
+        #expect(samples[frames - 1] == 0.25)
+
+        // The usual layout, tap only, still works.
+        let tapOnly = AudioBufferList.allocate(maximumBuffers: 1)
+        defer { free(tapOnly.unsafeMutablePointer) }
+        tapOnly[0] = list[1]
+        let plain = try #require(SystemAudioTapCapture.copyAudioBufferList(tapOnly.unsafePointer, format: format, bytesPerFrame: 4))
+        #expect(plain.frameLength == AVAudioFrameCount(frames))
+        #expect(plain.floatChannelData?[0][0] == 0.25)
+    }
+
+    @Test("Remembered voices keep several samples, load old files, and drop samples a rename corrects")
+    func voiceprintSamplesAndCorrections() throws {
+        func unit(_ i: Int, _ j: Int? = nil, mix: Float = 0) -> [Float] {
+            var v = [Float](repeating: 0, count: 256)
+            v[i] = 1
+            if let j { v[j] = mix }
+            return VoiceprintStore.l2Normalize(v)
+        }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("oatnote-vp-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        // A file from before samples existed loads with its embedding as the one sample.
+        let legacy = #"[{"id":"p1","name":"Parker","embedding":[\#((0..<256).map { $0 == 0 ? "1" : "0" }.joined(separator: ","))],"sampleDurationSeconds":3,"updatedAt":0}]"#
+        try Data(legacy.utf8).write(to: dir.appendingPathComponent("voiceprints.json"))
+        let store = VoiceprintStore(directory: dir)
+        let parker = try #require(store.loadAll().first)
+        #expect(parker.samples.count == 1)
+        #expect(parker.distance(to: unit(0)) < 0.001)
+
+        // Each new sample is kept, up to the limit, oldest dropped first.
+        for i in 1...10 { try store.upsert(name: "Taim", embedding: unit(10, 10 + i, mix: 0.3)) }
+        let taim = try #require(store.loadAll().first { $0.name == "Taim" })
+        #expect(taim.samples.count == VoiceprintStore.maxSamples)
+        #expect(taim.distance(to: unit(10, 20, mix: 0.3)) < 0.001)
+        #expect(taim.distance(to: unit(10, 11, mix: 0.3)) > 0.001)
+
+        // Parker's only sample was really Taim's voice: renaming that speaker to Taim forgets Parker.
+        try store.learn(name: "Taim", embedding: unit(0, 1, mix: 0.1), correcting: "p1")
+        #expect(store.loadAll().map(\.name) == ["Taim"])
+
+        // A correction leaves a saved voice's samples that are clearly someone else.
+        try store.upsert(name: "Mark", embedding: unit(30))
+        try store.upsert(name: "Mark", embedding: unit(40))
+        let mark = try #require(store.loadAll().first { $0.name == "Mark" })
+        try store.learn(name: "Jordan", embedding: unit(40, 41, mix: 0.1), correcting: mark.id)
+        let corrected = try #require(store.loadAll().first { $0.name == "Mark" })
+        #expect(corrected.samples.count == 1)
+        #expect(corrected.distance(to: unit(30)) < 0.001)
+        // Renaming to the matched voice's own name corrects nothing.
+        try store.learn(name: "Mark", embedding: unit(30, 31, mix: 0.1), correcting: corrected.id)
+        #expect(store.loadAll().first { $0.name == "Mark" }?.samples.count == 2)
+    }
+
+    @Test("Speaker matching uses a saved voice's closest sample and tracks what the speaker sounded like")
+    func clusterMatchesClosestSampleAndObserves() throws {
+        func unit(_ i: Int, _ j: Int? = nil, mix: Float = 0) -> [Float] {
+            var v = [Float](repeating: 0, count: 256)
+            v[i] = 1
+            if let j { v[j] = mix }
+            return VoiceprintStore.l2Normalize(v)
+        }
+        let samples = [unit(0), unit(1)]
+        var engine = SpeakerClusterEngine()
+        engine.clusters = [
+            SpeakerClusterEngine.Cluster(
+                id: "vp-taim", name: "Taim", embedding: VoiceprintStore.mean(of: samples),
+                isPermanent: true, sampleCount: 5, samples: samples
+            )
+        ]
+        // Far from the average of the two samples, but right on the second one.
+        let heard = unit(1, 2, mix: 0.2)
+        #expect(engine.assign(embedding: heard, duration: 2.5)?.name == "Taim")
+        let cluster = try #require(engine.clusters.first)
+        #expect(cluster.observedCount == 1)
+        #expect(VoiceprintStore.cosineDistance(try #require(cluster.observed), heard) < 0.001)
+        #expect(cluster.embedding == VoiceprintStore.mean(of: samples))
+    }
+
+    @Test("MeetingVoiceStore saves, merges and deletes a meeting's speaker voices")
+    func meetingVoiceStoreRoundTrip() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("oatnote-mv-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = MeetingVoiceStore(directory: dir)
+        let meeting = UUID()
+        #expect(store.load(meeting).isEmpty)
+        try store.merge(["speaker-1": MeetingVoice(embedding: [1, 0], sampleCount: 3)], into: meeting)
+        try store.merge(["Taim": MeetingVoice(embedding: [0, 1], matchedVoiceprintID: "vp-1")], into: meeting)
+        let voices = store.load(meeting)
+        #expect(voices.count == 2)
+        #expect(voices["speaker-1"]?.sampleCount == 3)
+        #expect(voices["Taim"]?.matchedVoiceprintID == "vp-1")
+        store.delete(meeting)
+        #expect(store.load(meeting).isEmpty)
+    }
+
+    @Test("Echo cancellation runs for speakers and stays off for headphones")
+    func echoCancellationFollowsOutput() {
+        func code(_ s: String) -> UInt32 { s.utf8.reduce(0) { $0 << 8 | UInt32($1) } }
+        // MacBook speakers, and the built-in device when it can't say which jack is in use.
+        #expect(MicrophoneCapture.outputCanEcho(transportType: kAudioDeviceTransportTypeBuiltIn, dataSource: code("ispk")))
+        #expect(MicrophoneCapture.outputCanEcho(transportType: kAudioDeviceTransportTypeBuiltIn, dataSource: nil))
+        // Headphones in the jack share the built-in device.
+        #expect(!MicrophoneCapture.outputCanEcho(transportType: kAudioDeviceTransportTypeBuiltIn, dataSource: code("hdpn")))
+        // Display and AirPlay speakers.
+        #expect(MicrophoneCapture.outputCanEcho(transportType: kAudioDeviceTransportTypeHDMI, dataSource: nil))
+        #expect(MicrophoneCapture.outputCanEcho(transportType: kAudioDeviceTransportTypeDisplayPort, dataSource: nil))
+        #expect(MicrophoneCapture.outputCanEcho(transportType: kAudioDeviceTransportTypeAirPlay, dataSource: nil))
+        // Bluetooth headphones and USB headsets.
+        #expect(!MicrophoneCapture.outputCanEcho(transportType: kAudioDeviceTransportTypeBluetooth, dataSource: nil))
+        #expect(!MicrophoneCapture.outputCanEcho(transportType: kAudioDeviceTransportTypeBluetoothLE, dataSource: nil))
+        #expect(!MicrophoneCapture.outputCanEcho(transportType: kAudioDeviceTransportTypeUSB, dataSource: nil))
+    }
+
+    @Test("LocalTranscriber drops results that are only punctuation")
+    func transcriberDropsPunctuationOnlyText() {
+        #expect(LocalTranscriber.spokenText(".") == "")
+        #expect(LocalTranscriber.spokenText("  ... ") == "")
+        #expect(LocalTranscriber.spokenText("?!") == "")
+        #expect(LocalTranscriber.spokenText("") == "")
+        #expect(LocalTranscriber.spokenText(" Yeah. ") == "Yeah.")
+        #expect(LocalTranscriber.spokenText("5.") == "5.")
     }
 
     @Test("TextSearch finds case and accent insensitive matches in transcript lines and notes")
