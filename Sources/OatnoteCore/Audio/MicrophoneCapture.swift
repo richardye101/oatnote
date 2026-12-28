@@ -26,6 +26,10 @@ public enum MicrophoneCaptureError: LocalizedError {
 /// choice is made again whenever the default input or output device, or the built-in output's
 /// speakers/headphones jack, changes. If voice processing cannot start, the raw mic is used.
 ///
+/// Voice processing also turns every other app's mic down by about 40 dB, so in a Teams or Zoom
+/// call the other side could barely hear the user. Whenever another app is using the mic, the raw
+/// mic is used instead, checked once a second while recording.
+///
 /// For the raw mic, when the input device changes mid-recording (a Bluetooth headset connects, disconnects, or switches
 /// into call mode), `AVAudioEngine` stops itself and posts `AVAudioEngineConfigurationChange`.
 /// The capture listens for that and restarts on the new default input so recording keeps going.
@@ -41,6 +45,10 @@ public final class MicrophoneCapture: @unchecked Sendable {
     private var watchedOutputDevice = AudioObjectID(kAudioObjectUnknown)
     /// Only touched on `deviceQueue`.
     private var pendingReconcile: DispatchWorkItem?
+    /// Checks once a second whether another app has started or stopped using the mic.
+    private var micUsersTimer: DispatchSourceTimer?
+    /// Seconds in a row that voice processing could have run but didn't. Only touched on `deviceQueue`.
+    private var idleChecks = 0
     private let deviceQueue = DispatchQueue(label: "com.oatnote.microphone.devices")
     /// Core Audio calls the listener here. It never takes `lock`, so removing the listener while
     /// holding `lock` cannot deadlock against a callback in flight.
@@ -81,7 +89,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
         try lock.withLock {
             guard !isRunning else { return }
             self.onBuffer = onBuffer
-            if !(echoCancellation && Self.currentOutputCanEcho() && startVoiceProcessingLocked()) {
+            if !(echoCancellation && Self.voiceProcessingSuitsCurrentState() && startVoiceProcessingLocked()) {
                 try startEngineLocked()
             }
             isRunning = true
@@ -95,6 +103,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
             }
             if echoCancellation {
                 addDeviceListenersLocked()
+                startMicUsersTimerLocked()
             }
         }
     }
@@ -106,6 +115,8 @@ public final class MicrophoneCapture: @unchecked Sendable {
                 self.configObserver = nil
             }
             removeDeviceListenersLocked()
+            micUsersTimer?.cancel()
+            micUsersTimer = nil
             guard isRunning else { return }
             isRunning = false
             onBuffer = nil
@@ -145,6 +156,39 @@ public final class MicrophoneCapture: @unchecked Sendable {
         else { return false }
         let dataSource = uint32Property(device, kAudioDevicePropertyDataSource, scope: kAudioObjectPropertyScopeOutput)
         return outputCanEcho(transportType: transport, dataSource: dataSource)
+    }
+
+    /// Voice processing runs only when speakers can echo into the mic and no other app is using it.
+    private static func voiceProcessingSuitsCurrentState() -> Bool {
+        currentOutputCanEcho() && !otherAppIsUsingMicrophone()
+    }
+
+    /// Whether any process other than Oatnote is capturing audio input, such as a call app.
+    public static func otherAppIsUsingMicrophone() -> Bool {
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyProcessObjectList,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr, size > 0 else { return false }
+        var processes = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &processes) == noErr else { return false }
+        let ownPID = getpid()
+        return processes.contains { process in
+            guard uint32Property(process, kAudioProcessPropertyIsRunningInput, scope: kAudioObjectPropertyScopeGlobal) == 1
+            else { return false }
+            var pidAddress = AudioObjectPropertyAddress(
+                mSelector: kAudioProcessPropertyPID,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            var pid: pid_t = 0
+            var pidSize = UInt32(MemoryLayout<pid_t>.size)
+            guard AudioObjectGetPropertyData(process, &pidAddress, 0, nil, &pidSize, &pid) == noErr else { return false }
+            return pid != ownPID
+        }
     }
 
     private static func defaultOutputDevice() -> AudioObjectID {
@@ -245,6 +289,37 @@ public final class MicrophoneCapture: @unchecked Sendable {
         watchedOutputDevice = AudioObjectID(kAudioObjectUnknown)
     }
 
+    private func startMicUsersTimerLocked() {
+        let timer = DispatchSource.makeTimerSource(queue: deviceQueue)
+        timer.schedule(deadline: .now() + 1, repeating: 1)
+        timer.setEventHandler { [weak self] in self?.checkMicUsers() }
+        timer.resume()
+        micUsersTimer = timer
+    }
+
+    /// Runs on `deviceQueue`. Steps aside at once when a call app opens the mic, and waits a few
+    /// seconds after it closes before turning voice processing back on, since call apps often
+    /// reopen the mic straight away.
+    private func checkMicUsers() {
+        let cancelling = isEchoCancelling
+        if cancelling {
+            idleChecks = 0
+            guard Self.otherAppIsUsingMicrophone() else { return }
+            logger.info("Another app is using the microphone, turning off echo cancellation so it hears the user normally")
+            pendingReconcile?.cancel()
+            reconcileWithCurrentDevices()
+        } else if Self.voiceProcessingSuitsCurrentState() {
+            idleChecks += 1
+            guard idleChecks >= 3 else { return }
+            pendingReconcile?.cancel()
+            reconcileWithCurrentDevices()
+            // If voice processing still is not running, it failed to start: try again in half a minute.
+            idleChecks = isEchoCancelling ? 0 : -30
+        } else {
+            idleChecks = min(idleChecks, 0)
+        }
+    }
+
     /// Headsets usually change the input and output together, so wait for both before acting.
     /// Runs on `deviceQueue`.
     private func scheduleReconcile() {
@@ -261,7 +336,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
         let outcome: Outcome = lock.withLock {
             guard isRunning else { return .unchanged }
             watchOutputDataSourceLocked()
-            let wantsEchoCancellation = Self.currentOutputCanEcho()
+            let wantsEchoCancellation = Self.voiceProcessingSuitsCurrentState()
 
             if let voiceInput {
                 voiceInput.stop()
@@ -273,10 +348,10 @@ public final class MicrophoneCapture: @unchecked Sendable {
                         Thread.sleep(forTimeInterval: 0.3)
                     }
                 } else {
-                    logger.info("Output is headphones, recording the raw microphone")
+                    logger.info("Headphones on or another app is using the mic, recording the raw microphone")
                 }
             } else {
-                // The raw engine follows its own device changes; only switch if speakers came on.
+                // The raw engine follows its own device changes; only switch if voice processing now suits.
                 guard wantsEchoCancellation else { return .unchanged }
                 stopEngineLocked()
                 if startVoiceProcessingLocked() { return .restarted }

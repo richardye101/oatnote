@@ -9,6 +9,10 @@ import Foundation
 /// second time and gets transcribed twice. It also levels the user's voice.
 ///
 /// The unit's output side only renders silence: it exists because the echo canceller needs it.
+///
+/// While it runs, macOS turns every other app's microphone down by about 40 dB and pins the input
+/// device's volume at 100%. `MicrophoneCapture` therefore never runs it while another app is using
+/// the mic, and `stop()` puts the input volume back where the user had it.
 final class VoiceProcessingInput: @unchecked Sendable {
     static let sampleRate: Double = 48_000
     private static let maxFrames: UInt32 = 4096
@@ -23,6 +27,7 @@ final class VoiceProcessingInput: @unchecked Sendable {
     private let deliveryQueue = DispatchQueue(label: "com.oatnote.microphone.voice-processing")
     private let onBuffer: @Sendable (AVAudioPCMBuffer) -> Void
     private var unit: AudioUnit?
+    private var savedInputVolume: InputVolume?
 
     init(onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) {
         self.onBuffer = onBuffer
@@ -49,6 +54,7 @@ final class VoiceProcessingInput: @unchecked Sendable {
         try check(AudioComponentInstanceNew(component, &newUnit), "create voice processing unit")
         guard let newUnit else { throw VoiceProcessingError.failed("create voice processing unit", -1) }
 
+        savedInputVolume = InputVolume.current()
         do {
             try configure(newUnit)
             unit = newUnit
@@ -58,6 +64,7 @@ final class VoiceProcessingInput: @unchecked Sendable {
             AudioUnitUninitialize(newUnit)
             AudioComponentInstanceDispose(newUnit)
             unit = nil
+            restoreInputVolume()
             throw error
         }
     }
@@ -68,6 +75,15 @@ final class VoiceProcessingInput: @unchecked Sendable {
         AudioUnitUninitialize(unit)
         AudioComponentInstanceDispose(unit)
         self.unit = nil
+        restoreInputVolume()
+    }
+
+    /// Core Audio sometimes sets the volume again just after the unit goes away, so restore twice.
+    private func restoreInputVolume() {
+        guard let saved = savedInputVolume else { return }
+        savedInputVolume = nil
+        saved.restore()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1) { saved.restore() }
     }
 
     private func configure(_ unit: AudioUnit) throws {
@@ -148,6 +164,50 @@ final class VoiceProcessingInput: @unchecked Sendable {
 
     private func check(_ status: OSStatus, _ step: String) throws {
         if status != noErr { throw VoiceProcessingError.failed(step, status) }
+    }
+}
+
+/// The input device's volume, to put back after voice processing changes it.
+struct InputVolume: Sendable {
+    let device: AudioObjectID
+    let volume: Float32
+
+    private static func volumeAddress() -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyVolumeScalar,
+            mScope: kAudioDevicePropertyScopeInput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+    }
+
+    static func current() -> InputVolume? {
+        var device = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        var defaultInput = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &defaultInput, 0, nil, &size, &device) == noErr,
+              device != kAudioObjectUnknown else { return nil }
+        var address = volumeAddress()
+        var settable: DarwinBoolean = false
+        guard AudioObjectHasProperty(device, &address),
+              AudioObjectIsPropertySettable(device, &address, &settable) == noErr, settable.boolValue else { return nil }
+        var volume: Float32 = 0
+        size = UInt32(MemoryLayout<Float32>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &volume) == noErr else { return nil }
+        return InputVolume(device: device, volume: volume)
+    }
+
+    func restore() {
+        var address = Self.volumeAddress()
+        var current: Float32 = 0
+        var size = UInt32(MemoryLayout<Float32>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &current) == noErr,
+              abs(current - volume) > 0.001 else { return }
+        var value = volume
+        AudioObjectSetPropertyData(device, &address, 0, nil, size, &value)
     }
 }
 
