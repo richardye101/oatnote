@@ -615,4 +615,102 @@ struct OatnoteCoreTests {
         #expect(release.zipAssetURL?.lastPathComponent == "Oatnote-v0.1.4-macOS-arm64.zip")
         #expect(release.zipAssetAPIURL?.absoluteString.contains("/releases/assets/12345") == true)
     }
+
+    /// Speech-like test signal: a voice with a pitch and harmonics, in syllables that switch on and
+    /// off, over a little breath noise. Different pitches stand in for different talkers.
+    private static func syllables(seconds: Double, seed: UInt64, pitch: Double = 140, activeFrom: [ClosedRange<Double>]) -> [Float] {
+        var state = seed
+        func random() -> Float {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return Float(Int64(bitPattern: state >> 11) % 2000) / 1000 - 1
+        }
+        let rate = EchoSuppressor.sampleRate
+        var phase = 0.0
+        return (0..<Int(seconds * rate)).map { i in
+            let t = Double(i) / rate
+            guard activeFrom.contains(where: { $0.contains(t) }) else { return 0 }
+            // Pitch wanders a little, as in speech.
+            phase += 2 * Double.pi * pitch * (1 + 0.05 * sin(2 * Double.pi * 1.3 * t + Double(seed))) / rate
+            var voice = 0.0
+            for h in 1...20 { voice += sin(Double(h) * phase) / Double(h) }
+            let envelope = 0.5 + 0.5 * sin(2 * Double.pi * 4 * t + Double(seed))
+            return Float(0.08 * voice * envelope) + 0.01 * random()
+        }
+    }
+
+    private static func rms(_ x: ArraySlice<Float>) -> Float {
+        sqrt(x.reduce(0) { $0 + $1 * $1 } / Float(max(x.count, 1)))
+    }
+
+    /// Runs mic and reference through the suppressor in the chunk sizes and delivery lags of the
+    /// real captures: the mic in 100 ms buffers arriving 50 ms late, the call audio in 10 ms buffers.
+    private static func runSuppressor(mic: [Float], reference: [Float]) -> (EchoSuppressor, [Float]) {
+        let suppressor = EchoSuppressor()
+        let rate = EchoSuppressor.sampleRate
+        let micChunk = 1600, refChunk = 160
+        var output: [Float] = []
+        var refPosition = 0
+        var micPosition = 0
+        while micPosition < mic.count {
+            let micEnd = min(mic.count, micPosition + micChunk)
+            let micArrival = Double(micEnd) / rate + 0.05
+            while refPosition < reference.count, Double(refPosition + refChunk) / rate + 0.005 <= micArrival {
+                let end = min(reference.count, refPosition + refChunk)
+                suppressor.pushReference(Array(reference[refPosition..<end]), arrival: Double(end) / rate + 0.005 + 10)
+                refPosition = end
+            }
+            output += suppressor.pushMicrophone(Array(mic[micPosition..<micEnd]), arrival: micArrival + 10)
+            micPosition = micEnd
+        }
+        output += suppressor.flush()
+        return (suppressor, output)
+    }
+
+    @Test("Echo suppressor passes the mic through untouched when no call audio plays")
+    func echoSuppressorPassesThrough() {
+        let mic = Self.syllables(seconds: 3, seed: 7, activeFrom: [0...3])
+        let (_, output) = Self.runSuppressor(mic: mic, reference: [Float](repeating: 0, count: mic.count))
+        #expect(output.count >= mic.count - 512)
+        let hop = 256
+        var maxError: Float = 0
+        for i in hop..<(output.count - hop) { maxError = max(maxError, abs(output[i] - mic[i])) }
+        #expect(maxError < 1e-4)
+    }
+
+    @Test("Echo suppressor removes the call's echo and keeps the user's voice")
+    func echoSuppressorRemovesEcho() throws {
+        let rate = EchoSuppressor.sampleRate
+        let seconds = 20.0
+        // The call talks most of the time; the user talks alone at 12-14 s and over the call at 16-18 s.
+        let call = Self.syllables(seconds: seconds, seed: 1, pitch: 210, activeFrom: [0.5...11, 14.5...19.5])
+        let user = Self.syllables(seconds: seconds, seed: 99, pitch: 115, activeFrom: [12...14, 16...18])
+        let echoDelay = Int(0.08 * rate)
+        var mic = [Float](repeating: 0, count: call.count)
+        var noise: UInt64 = 5
+        for i in 0..<mic.count {
+            noise = noise &* 6364136223846793005 &+ 1442695040888963407
+            let hiss = Float(Int64(bitPattern: noise >> 11) % 2000) / 1000 - 1
+            let echo = i >= echoDelay ? 0.3 * call[i - echoDelay] : 0
+            mic[i] = echo + user[i] + 0.001 * hiss
+        }
+        let (suppressor, output) = Self.runSuppressor(mic: mic, reference: call)
+        let delay = try #require(suppressor.delaySeconds)
+        #expect(abs(delay - 0.08 - 0.045) < 0.04)
+
+        func segment(_ range: ClosedRange<Double>) -> (ArraySlice<Float>, ArraySlice<Float>) {
+            let r = Int(range.lowerBound * rate)..<Int(range.upperBound * rate)
+            return (mic[r], output[r])
+        }
+        // Echo alone, once the model has settled: at least 20 dB quieter.
+        let (echoIn, echoOut) = segment(6...10)
+        #expect(Self.rms(echoOut) < Self.rms(echoIn) * 0.1)
+        // The user alone: nearly untouched.
+        let (userIn, userOut) = segment(12.2...13.8)
+        #expect(Self.rms(userOut) > Self.rms(userIn) * 0.8)
+        // The user over the call: still clearly there.
+        let (_, bothOut) = segment(16.2...17.8)
+        let userOnly = user[Int(16.2 * rate)..<Int(17.8 * rate)]
+        #expect(Self.rms(bothOut) > Self.rms(userOnly) * 0.4)
+        print("delay", delay, "echo", Self.rms(echoIn), Self.rms(echoOut), "user", Self.rms(userIn), Self.rms(userOut), "both", Self.rms(userOnly), Self.rms(bothOut))
+    }
 }

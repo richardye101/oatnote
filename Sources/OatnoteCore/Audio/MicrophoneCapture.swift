@@ -64,6 +64,12 @@ public final class MicrophoneCapture: @unchecked Sendable {
     /// True while the mic is going through voice processing rather than raw.
     public var isEchoCancelling: Bool { lock.withLock { voiceInput != nil } }
 
+    /// True while the raw mic is recording and sound is playing through speakers, so call audio can
+    /// echo into it. `RecordingSession` removes that echo itself (see `EchoSuppressor`).
+    public var mayHearSpeakers: Bool { lock.withLock { voiceInput == nil && outputCanEcho } }
+    /// Whether the current output is speakers. Refreshed on device changes and once a second.
+    private var outputCanEcho = false
+
     public init(echoCancellation: Bool = true) {
         self.echoCancellation = echoCancellation
     }
@@ -89,6 +95,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
         try lock.withLock {
             guard !isRunning else { return }
             self.onBuffer = onBuffer
+            outputCanEcho = Self.currentOutputCanEcho()
             if !(echoCancellation && Self.voiceProcessingSuitsCurrentState() && startVoiceProcessingLocked()) {
                 try startEngineLocked()
             }
@@ -301,6 +308,8 @@ public final class MicrophoneCapture: @unchecked Sendable {
     /// seconds after it closes before turning voice processing back on, since call apps often
     /// reopen the mic straight away.
     private func checkMicUsers() {
+        let canEcho = Self.currentOutputCanEcho()
+        lock.withLock { outputCanEcho = canEcho }
         let cancelling = isEchoCancelling
         if cancelling {
             idleChecks = 0
@@ -336,6 +345,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
         let outcome: Outcome = lock.withLock {
             guard isRunning else { return .unchanged }
             watchOutputDataSourceLocked()
+            outputCanEcho = Self.currentOutputCanEcho()
             let wantsEchoCancellation = Self.voiceProcessingSuitsCurrentState()
 
             if let voiceInput {

@@ -47,6 +47,9 @@ public final class RecordingSession {
     private let callbacks: Callbacks
 
     private let micCapture: MicrophoneCapture
+    private let cancelSpeakerEcho: Bool
+    /// Removes call audio echoing into the raw mic. Made fresh each time capture starts.
+    private var echoSuppressor: LiveEchoSuppressor?
     private let systemCapture = SystemAudioTapCapture()
     private var micTranscriber = LocalTranscriber(speaker: .you)
     private var systemTranscriber = LocalTranscriber(speaker: .others)
@@ -80,6 +83,7 @@ public final class RecordingSession {
         callbacks: Callbacks
     ) {
         self.micCapture = MicrophoneCapture(echoCancellation: cancelSpeakerEcho)
+        self.cancelSpeakerEcho = cancelSpeakerEcho
         self.record = record
         self.accumulatedDuration = max(0, record.durationSeconds)
         self.store = store
@@ -299,15 +303,22 @@ public final class RecordingSession {
             }
         }
 
-        // Start Mic capture (+ neural diarization when enabled)
+        // Start Mic capture (+ neural diarization when enabled). On speakers, the raw mic goes
+        // through the echo suppressor first so call audio is not transcribed a second time as "You".
         let micTranscriberRef = self.micTranscriber
         let diarizerRef = self.speakerDiarizer
         let diarizeMicOn = self.shouldDiarize(.you)
-        try micCapture.start { [weak self] buffer in
+        let suppressor = LiveEchoSuppressor { buffer in
             micTranscriberRef.appendAudioBuffer(buffer)
             if diarizeMicOn {
                 diarizerRef.enqueueAudioBuffer(buffer, track: .you)
             }
+        }
+        echoSuppressor = suppressor
+        let micCaptureRef = self.micCapture
+        let suppressEcho = cancelSpeakerEcho
+        try micCapture.start { [weak self] buffer in
+            suppressor.pushMicrophone(buffer, enabled: suppressEcho && micCaptureRef.mayHearSpeakers)
             let level = AudioLevelMeter.normalizedLevel(from: buffer)
             Task { @MainActor in
                 self?.micLevel = level
@@ -326,6 +337,7 @@ public final class RecordingSession {
             let diarizeSysOn = self.shouldDiarize(.others)
             try systemCapture.start { [weak self] buffer in
                 systemTranscriberRef.appendAudioBuffer(buffer)
+                suppressor.pushReference(buffer)
                 if diarizeSysOn {
                     diarizerRef.enqueueAudioBuffer(buffer, track: .others)
                 }
@@ -351,6 +363,8 @@ public final class RecordingSession {
     private func stopCapturePipelineAndFlush() async {
         micCapture.stop()
         systemCapture.stop()
+        echoSuppressor?.flush()
+        echoSuppressor = nil
 
         await micTranscriber.stop()
         if isSystemAudioActive {

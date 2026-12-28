@@ -86,7 +86,7 @@ struct SettingsView: View {
                 settingsSection("Audio") {
                     settingsToggleRow(
                         title: "Cancel speaker echo",
-                        detail: "Keeps call audio from your speakers out of your mic, so lines aren't transcribed twice. Applies to the next recording.",
+                        detail: "Keeps call audio from your speakers out of your own lines, so nothing is transcribed twice. What Teams or Zoom hears from your mic is never changed. Applies to the next recording.",
                         isOn: $appState.cancelSpeakerEcho
                     )
                 }
