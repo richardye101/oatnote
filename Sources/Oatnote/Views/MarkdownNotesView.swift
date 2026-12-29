@@ -358,6 +358,15 @@ final class MarkdownTextView: NSTextView {
         }
     }
 
+    /// A plain-text view only lists text types, so AppKit disables Paste (and Cmd+V just beeps)
+    /// when the clipboard holds nothing but an image, such as a screenshot. Listing image types
+    /// keeps Paste enabled so `paste(_:)` below can handle them.
+    override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
+        let base = super.readablePasteboardTypes
+        guard onPasteImage != nil else { return base }
+        return base + [.png, .tiff].filter { !base.contains($0) }
+    }
+
     override func paste(_ sender: Any?) {
         guard onPasteImage != nil else { return super.paste(sender) }
         let pasteboard = NSPasteboard.general
