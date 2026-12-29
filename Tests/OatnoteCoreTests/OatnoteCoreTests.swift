@@ -752,3 +752,52 @@ struct OatnoteCoreTests {
     #expect(NotePasteboard.classify(typeIdentifiers: ["public.file-url", "public.tiff", "public.utf8-plain-text"], fileURLs: [pdf]) == .text)
     #expect(NotePasteboard.classify(typeIdentifiers: ["public.html", "public.utf8-plain-text", "public.tiff"], fileURLs: []) == .text)
 }
+
+@Test func meetingEndCountsDownAndStops() {
+    var w = MeetingEndWatcher(); let t0 = Date()
+    func at(_ s: Double, _ apps: Set<String>) -> MeetingEndWatcher.Decision { w.update(activeApps: apps, now: t0 + s) }
+    #expect(at(0, ["com.microsoft.teams2"]) == .keepGoing)
+    #expect(at(3, ["com.microsoft.teams2"]) == .keepGoing)        // armed
+    #expect(at(4, []) == .keepGoing)                               // release starts
+    #expect(at(7, []) == .countdown(secondsLeft: 15))
+    #expect(at(21.5, []) == .countdown(secondsLeft: 1))
+    #expect(at(22, []) == .stop)
+}
+
+@Test func meetingEndIgnoresShortRelease() {
+    var w = MeetingEndWatcher(); let t0 = Date()
+    _ = w.update(activeApps: ["us.zoom.xos"], now: t0)
+    _ = w.update(activeApps: ["us.zoom.xos"], now: t0 + 3)
+    #expect(w.update(activeApps: [], now: t0 + 4) == .keepGoing)
+    #expect(w.update(activeApps: ["us.zoom.xos"], now: t0 + 6) == .keepGoing)
+    #expect(w.update(activeApps: [], now: t0 + 8) == .keepGoing)   // grace restarts
+    #expect(w.update(activeApps: [], now: t0 + 10.5) == .keepGoing)
+    #expect(w.update(activeApps: [], now: t0 + 11) == .countdown(secondsLeft: 15))
+}
+
+@Test func meetingEndNeverArmsWithoutApp() {
+    var w = MeetingEndWatcher(); let t0 = Date()
+    for s in stride(from: 0.0, to: 120, by: 1) { #expect(w.update(activeApps: [], now: t0 + s) == .keepGoing) }
+    _ = w.update(activeApps: ["us.zoom.xos"], now: t0 + 120)
+    #expect(w.update(activeApps: [], now: t0 + 121) == .keepGoing) // seen < 2 s, never armed
+    #expect(w.update(activeApps: [], now: t0 + 200) == .keepGoing)
+}
+
+@Test func meetingEndKeepRecordingDisarms() {
+    var w = MeetingEndWatcher(); let t0 = Date()
+    _ = w.update(activeApps: ["us.zoom.xos"], now: t0); _ = w.update(activeApps: ["us.zoom.xos"], now: t0 + 3)
+    _ = w.update(activeApps: [], now: t0 + 4)
+    #expect(w.update(activeApps: [], now: t0 + 8) == .countdown(secondsLeft: 14))
+    w.keepRecording()
+    #expect(w.update(activeApps: [], now: t0 + 60) == .keepGoing)
+}
+
+@Test func meetingAppsUsingMicFiltersOwnAndNonMeeting() {
+    let procs = [
+        ActiveAudioProcess(pid: 10, bundleID: "com.microsoft.teams2", isRunningInput: true, isRunningOutput: true),
+        ActiveAudioProcess(pid: 11, bundleID: "com.apple.VoiceMemos", isRunningInput: true, isRunningOutput: false),
+        ActiveAudioProcess(pid: 12, bundleID: "us.zoom.xos", isRunningInput: false, isRunningOutput: true),
+        ActiveAudioProcess(pid: 99, bundleID: "us.zoom.xos", isRunningInput: true, isRunningOutput: true),
+    ]
+    #expect(MeetingDetector.meetingAppsUsingMic(procs, ownPID: 99) == ["com.microsoft.teams2"])
+}

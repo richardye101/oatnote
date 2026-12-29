@@ -299,7 +299,7 @@ public final class MeetingDetector {
             return
         }
 
-        let processes = readCoreAudioProcesses()
+        let processes = Self.activeAudioProcesses()
         let detected = evaluator.evaluate(
             processes: processes,
             calendarMeetings: upcoming,
@@ -310,7 +310,9 @@ public final class MeetingDetector {
         onMeetingDetected(detected)
     }
 
-    private func readCoreAudioProcesses() -> [ActiveAudioProcess] {
+    /// Lists processes currently capturing audio input. Safe to call off the main actor.
+    public nonisolated static func activeAudioProcesses() -> [ActiveAudioProcess] {
+        let logger = Logger(subsystem: "com.oatnote.app", category: "MeetingDetector")
         do {
             let hardwareProcesses = try AudioHardwareSystem.shared.processes
             var results: [ActiveAudioProcess] = []
@@ -336,6 +338,16 @@ public final class MeetingDetector {
             logger.debug("Could not read CoreAudio processes: \(error.localizedDescription, privacy: .public)")
             return []
         }
+    }
+
+    /// Bundle IDs of meeting apps (canonical catalog IDs) that are capturing audio input, excluding `ownPID`.
+    public nonisolated static func meetingAppsUsingMic(_ processes: [ActiveAudioProcess], ownPID: pid_t = getpid()) -> Set<String> {
+        var result: Set<String> = []
+        for process in processes where process.pid != ownPID && process.isRunningInput {
+            guard let app = MeetingAppCatalog.match(bundleID: process.bundleID) else { continue }
+            result.insert(app.bundleID)
+        }
+        return result
     }
 
     private func fetchUpcomingNativeCalendarMeetings() -> [CalendarMeetingCandidate] {
