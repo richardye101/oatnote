@@ -81,6 +81,32 @@ public final class TranscriptStore: @unchecked Sendable {
         }
     }
 
+    // MARK: - Attachments
+
+    public var attachmentsDirectory: URL {
+        directory.appendingPathComponent("attachments", isDirectory: true)
+    }
+
+    /// Writes a pasted note image and returns its path relative to `directory`.
+    public func saveAttachment(pngData: Data, meetingID: UUID) throws -> String {
+        try FileManager.default.createDirectory(at: attachmentsDirectory, withIntermediateDirectories: true)
+        let suffix = String(UUID().uuidString.prefix(8).lowercased())
+        let fileName = "\(meetingID.uuidString)-\(suffix).png"
+        try pngData.write(to: attachmentsDirectory.appendingPathComponent(fileName), options: .atomic)
+        return "attachments/\(fileName)"
+    }
+
+    /// Removes every image saved for a meeting. Best effort: failures are ignored.
+    public func deleteAttachments(for meetingID: UUID) {
+        let prefix = "\(meetingID.uuidString)-"
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: attachmentsDirectory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+        ) else { return }
+        for file in files where file.lastPathComponent.hasPrefix(prefix) && file.pathExtension == "png" {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
     // MARK: - Filenames
 
     private let fileLock = NSLock()

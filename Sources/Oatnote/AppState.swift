@@ -738,9 +738,20 @@ public final class AppState {
         saveEditedMeeting(updated)
     }
 
+    /// Saves a pasted note image for a meeting and returns its relative path, or nil on failure.
+    public func saveNoteImage(_ png: Data, meetingID: UUID) -> String? {
+        do {
+            return try store.saveAttachment(pngData: png, meetingID: meetingID)
+        } catch {
+            errorMessage = "Could not save image: \(error.localizedDescription)"
+            return nil
+        }
+    }
+
     public func deleteMeeting(_ record: MeetingRecord) {
         do {
             try store.delete(record)
+            store.deleteAttachments(for: record.id)
             meetingVoiceStore.delete(record.id)
             voicesByMeeting[record.id] = nil
             savedMeetings.removeAll { $0.id == record.id }

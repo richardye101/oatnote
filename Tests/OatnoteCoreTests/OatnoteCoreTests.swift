@@ -714,3 +714,33 @@ struct OatnoteCoreTests {
         print("delay", delay, "echo", Self.rms(echoIn), Self.rms(echoOut), "user", Self.rms(userIn), Self.rms(userOut), "both", Self.rms(userOnly), Self.rms(bothOut))
     }
 }
+
+@Test func noteImageLinksFindsLinks() {
+    let text = "Intro\n![](attachments/a.png)\nmid ![slide](attachments/b c.png) ![x](attachments/c.png)"
+    let links = NoteImageLinks.matches(in: text)
+    #expect(links.map(\.path) == ["attachments/a.png", "attachments/c.png"])  // space breaks a link
+    #expect((text as NSString).substring(with: links[0].range) == "![](attachments/a.png)")
+}
+
+@Test func noteImageLinksRoundTrip() throws {
+    // Replacing each link with its own markdown is the identity; guards the editor serializer contract.
+    let text = "a ![](attachments/x.png) b 🙂 ![](attachments/missing.png)"
+    var rebuilt = text as NSString
+    for link in NoteImageLinks.matches(in: text).reversed() {
+        rebuilt = rebuilt.replacingCharacters(in: link.range, with: link.markdown) as NSString
+    }
+    #expect(rebuilt as String == text)
+}
+
+@Test func attachmentsSaveAndDeletePerMeeting() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let store = TranscriptStore(directory: dir)
+    let a = UUID(), b = UUID()
+    let pathA = try store.saveAttachment(pngData: Data([1, 2, 3]), meetingID: a)
+    let pathB = try store.saveAttachment(pngData: Data([4]), meetingID: b)
+    #expect(pathA.hasPrefix("attachments/\(a.uuidString)-") && pathA.hasSuffix(".png"))
+    #expect(try Data(contentsOf: dir.appendingPathComponent(pathA)) == Data([1, 2, 3]))
+    store.deleteAttachments(for: a)
+    #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent(pathA).path))
+    #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent(pathB).path))
+}
