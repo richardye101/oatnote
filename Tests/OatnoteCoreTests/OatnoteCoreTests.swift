@@ -801,3 +801,27 @@ struct OatnoteCoreTests {
     ]
     #expect(MeetingDetector.meetingAppsUsingMic(procs, ownPID: 99) == ["com.microsoft.teams2"])
 }
+
+@Test func speakerFillUsesNearestIdentified() {
+    func seg(_ t: Double, _ id: String? = nil, _ name: String? = nil, _ track: TranscriptTrack = .others) -> TranscriptSegment {
+        TranscriptSegment(speaker: track, speakerID: id, speakerName: name, text: "x", startOffset: t, endOffset: t + 1)
+    }
+    let filled = SpeakerFill.fillingUnidentified([
+        seg(0, "speaker-2", "Speaker 2"), seg(5), seg(10, "voice-ab", "Taim Swid"), seg(7.5), seg(3, nil, nil, .you),
+    ])
+    #expect(filled[1].speakerName == "Speaker 2")
+    #expect(filled[3].speakerName == "Taim Swid")
+    #expect(filled[4].speakerName == nil)
+    #expect(filled.allSatisfy { !$0.isAwaitingSpeaker })
+}
+
+@Test func speakerFillCreatesNextNumberWhenNoneIdentified() {
+    let segs = [
+        TranscriptSegment(speaker: .you, speakerID: "speaker-3", speakerName: "Speaker 3", text: "a", startOffset: 0, endOffset: 1),
+        TranscriptSegment(speaker: .others, text: "b", startOffset: 2, endOffset: 3),
+        TranscriptSegment(speaker: .others, text: "c", startOffset: 4, endOffset: 5),
+    ]
+    let filled = SpeakerFill.fillingUnidentified(segs)
+    #expect(filled[1].speakerID == "speaker-4" && filled[1].speakerName == "Speaker 4")
+    #expect(filled[2].speakerID == "speaker-4")
+}

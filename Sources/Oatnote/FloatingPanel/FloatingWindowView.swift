@@ -335,6 +335,8 @@ struct TranscriptRowView: View {
     var isCurrentMatch: Bool = false
     var suggestions: [String] = []
     var canRememberVoice: Bool = false
+    /// Shows a muted "Identifying…" label while the speaker is still unknown.
+    var isIdentifying: Bool = false
     var onRenameSpeaker: ((String, String, Bool) -> Void)? = nil
 
     @State private var showingRenamePopover = false
@@ -355,7 +357,9 @@ struct TranscriptRowView: View {
                 .padding(.top, 3)
 
             VStack(alignment: .leading, spacing: 4) {
-                if onRenameSpeaker != nil {
+                if isIdentifying {
+                    IdentifyingCapsule()
+                } else if onRenameSpeaker != nil {
                     Button {
                         draftName = ""
                         rememberVoice = canRememberVoice
@@ -575,9 +579,21 @@ private struct SpeakerRenamePopoverView: View {
     }
 }
 
+struct IdentifyingCapsule: View {
+    var body: some View {
+        Text("Identifying…")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(ZDS.textMuted)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(ZDS.surfaceMuted))
+    }
+}
+
 struct VolatileTranscriptRowView: View {
     let speaker: TranscriptTrack
     let text: String
+    var isIdentifying: Bool = false
 
     private var theme: ZDS.SpeakerTheme {
         ZDS.speakerTheme(for: speaker.displayName)
@@ -592,12 +608,16 @@ struct VolatileTranscriptRowView: View {
                 .padding(.top, 3)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(speaker.displayName)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(theme.foreground.opacity(0.75))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(theme.background.opacity(0.75)))
+                if isIdentifying {
+                    IdentifyingCapsule()
+                } else {
+                    Text(speaker.displayName)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(theme.foreground.opacity(0.75))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(theme.background.opacity(0.75)))
+                }
 
                 Text(text)
                     .font(.system(size: 13.5))

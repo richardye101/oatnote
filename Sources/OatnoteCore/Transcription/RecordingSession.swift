@@ -239,6 +239,10 @@ public final class RecordingSession {
             await stopCapturePipelineAndFlush()
         }
 
+        if shouldDiarize(.others) {
+            record.segments = SpeakerFill.fillingUnidentified(record.segments)
+        }
+
         isPaused = false
         callbacks.onPausedChanged(false)
 

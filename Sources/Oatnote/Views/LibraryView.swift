@@ -523,6 +523,7 @@ private struct LiveMeetingDetailView: View {
                                                     meetingID: appState.activeRecordingID,
                                                     groupKey: segment.speakerGroupKey
                                                 ),
+                                                isIdentifying: appState.enableSpeakerDiarization && segment.isAwaitingSpeaker,
                                                 onRenameSpeaker: { key, newName, remember in
                                                     appState.renameLiveSpeaker(groupKey: key, to: newName, rememberVoice: remember)
                                                 }
@@ -534,7 +535,7 @@ private struct LiveMeetingDetailView: View {
                                                 .id("live-volatile-you")
                                         }
                                         if !appState.volatileOthers.isEmpty {
-                                            VolatileTranscriptRowView(speaker: .others, text: appState.volatileOthers)
+                                            VolatileTranscriptRowView(speaker: .others, text: appState.volatileOthers, isIdentifying: appState.enableSpeakerDiarization)
                                                 .id("live-volatile-others")
                                         }
                                     }

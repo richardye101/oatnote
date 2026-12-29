@@ -44,6 +44,14 @@ public struct TranscriptSegment: Identifiable, Codable, Equatable, Sendable {
         return speaker.displayName
     }
 
+    /// True for an Others line that no speaker has been matched to yet.
+    public var isAwaitingSpeaker: Bool {
+        guard speaker == .others else { return false }
+        let hasID = !(speakerID ?? "").isEmpty
+        let hasName = !(speakerName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
+        return !hasID && !hasName
+    }
+
     /// Key used to group and bulk-rename all segments belonging to the same speaker in a meeting.
     public var speakerGroupKey: String {
         if let speakerID, !speakerID.isEmpty {
