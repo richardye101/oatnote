@@ -21,6 +21,7 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
     private static let promptHeight: CGFloat = 46
     private static let promptMinWidth: CGFloat = 236
     private static let promptMaxWidth: CGFloat = 324
+    private static let meetingEndingSize = NSSize(width: 330, height: 44)
     private static let bubbleSize = NSSize(width: 108, height: 60)
 
     init(appState: AppState) {
@@ -40,6 +41,16 @@ final class FloatingPanelController: NSObject, NSWindowDelegate {
         case .prompt(let meeting):
             let panel = ensurePanel()
             let size = measuredPromptSize(for: meeting)
+            panel.minSize = size
+            panel.maxSize = size
+            positionPanel(panel, size: size, useSavedBubbleOrigin: false, animate: lastMode != .hidden)
+            panel.orderFrontRegardless()
+            panel.invalidateShadow()
+            lastMode = mode
+
+        case .meetingEnding:
+            let panel = ensurePanel()
+            let size = Self.meetingEndingSize
             panel.minSize = size
             panel.maxSize = size
             positionPanel(panel, size: size, useSavedBubbleOrigin: false, animate: lastMode != .hidden)

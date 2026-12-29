@@ -58,6 +58,12 @@ struct SettingsView: View {
                     )
                     settingsDivider
                     settingsToggleRow(
+                        title: "Stop recording when the meeting ends",
+                        detail: "When Teams, Zoom or a browser call lets go of your mic, wait 15 seconds, then stop and save",
+                        isOn: $appState.autoStopOnMeetingEnd
+                    )
+                    settingsDivider
+                    settingsToggleRow(
                         title: "Detect browser mic without speaker audio",
                         detail: "Show the prompt even when no remote audio is playing in the browser",
                         isOn: $appState.detectBrowserMicWithoutOutput

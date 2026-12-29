@@ -9,6 +9,7 @@ public enum FloatingWindowMode: Equatable {
     case hidden
     case prompt(DetectedMeeting)
     case recordingBubble
+    case meetingEnding
 }
 
 @MainActor
@@ -24,9 +25,14 @@ public final class AppState {
     private var updateTimer: Timer?
     private var detector: MeetingDetector?
     private var activeSession: RecordingSession?
+    private var meetingEndTimer: Timer?
+    private var meetingEndWatcher = MeetingEndWatcher()
+    private var isReadingAudioProcesses = false
 
     // Floating bubble & main app window state
     public var floatingMode: FloatingWindowMode = .hidden
+    /// Seconds left before the recording stops because the meeting app released the mic.
+    public var meetingEndSecondsLeft: Int?
     public var selectedMeetingID: UUID?
     public var activeRecordingID: UUID?
     public var isMainWindowVisible = false {
@@ -155,6 +161,13 @@ public final class AppState {
         }
     }
 
+    public var autoStopOnMeetingEnd: Bool {
+        didSet {
+            defaults.set(autoStopOnMeetingEnd, forKey: Keys.autoStopOnMeetingEnd)
+            if !autoStopOnMeetingEnd { clearMeetingEndCountdown() }
+        }
+    }
+
     public var diarizationSensitivity: DiarizationSensitivity {
         didSet {
             defaults.set(diarizationSensitivity.rawValue, forKey: Keys.diarizationSensitivity)
@@ -175,6 +188,7 @@ public final class AppState {
         static let diarizeMicrophone = "oatnote.diarizeMicrophone"
         static let diarizationSensitivity = "oatnote.diarizationSensitivity"
         static let cancelSpeakerEcho = "oatnote.cancelSpeakerEcho"
+        static let autoStopOnMeetingEnd = "oatnote.autoStopOnMeetingEnd"
     }
 
     public init() {
@@ -198,6 +212,7 @@ public final class AppState {
         self.enableSpeakerDiarization = defaults.object(forKey: Keys.enableSpeakerDiarization) as? Bool ?? true
         self.diarizeMicrophone = defaults.object(forKey: Keys.diarizeMicrophone) as? Bool ?? true
         self.cancelSpeakerEcho = defaults.object(forKey: Keys.cancelSpeakerEcho) as? Bool ?? true
+        self.autoStopOnMeetingEnd = defaults.object(forKey: Keys.autoStopOnMeetingEnd) as? Bool ?? true
         self.diarizationSensitivity = defaults.string(forKey: Keys.diarizationSensitivity)
             .flatMap(DiarizationSensitivity.init(rawValue:)) ?? .balanced
 
@@ -297,6 +312,7 @@ public final class AppState {
 
     private func updateFloatingBubbleVisibility() {
         guard isRecording || activeSession != nil else { return }
+        if meetingEndSecondsLeft != nil { return }
         let hiddenByOpenWindow = hideBubbleWhileWindowOpen && isMainWindowOpen
         let shouldShow = showFloatingBubbleWhileRecording && !isBubbleTemporarilyHidden
             && !isMainWindowVisible && !hiddenByOpenWindow
@@ -444,6 +460,7 @@ public final class AppState {
         )
 
         self.activeSession = session
+        startMeetingEndTimer()
         self.isStartingSession = true
         self.stopRequestedDuringStart = false
 
@@ -467,6 +484,7 @@ public final class AppState {
                 self.isPaused = false
                 self.activeRecordingID = nil
                 self.activeSession = nil
+                self.stopMeetingEndTimer()
                 self.statusMessage = nil
                 self.errorMessage = error.localizedDescription
                 self.hasMicrophonePermission = MicrophoneCapture.hasPermission
@@ -532,8 +550,79 @@ public final class AppState {
         self.activeFileURL = finalRecord.fileURL
         self.upsertSavedMeeting(finalRecord)
         self.selectedMeetingID = finalRecord.id
+        self.stopMeetingEndTimer()
+        self.meetingEndSecondsLeft = nil
         self.setFloatingMode(.hidden)
         self.detector?.pollNow()
+    }
+
+    // MARK: - Auto-stop when the meeting ends
+
+    private func startMeetingEndTimer() {
+        meetingEndTimer?.invalidate()
+        meetingEndWatcher = MeetingEndWatcher()
+        isReadingAudioProcesses = false
+        meetingEndTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.meetingEndTick() }
+        }
+    }
+
+    private func stopMeetingEndTimer() {
+        meetingEndTimer?.invalidate()
+        meetingEndTimer = nil
+        isReadingAudioProcesses = false
+    }
+
+    private func meetingEndTick() {
+        guard activeSession != nil, isRecording else { return }
+        guard autoStopOnMeetingEnd else {
+            clearMeetingEndCountdown()
+            return
+        }
+        // Skip this tick if the previous read is still running.
+        guard !isReadingAudioProcesses else { return }
+        isReadingAudioProcesses = true
+        let session = activeSession
+        Task { [weak self] in
+            let apps = await Task.detached {
+                MeetingDetector.meetingAppsUsingMic(MeetingDetector.activeAudioProcesses())
+            }.value
+            self?.applyMeetingEndReading(apps, for: session)
+        }
+    }
+
+    private func applyMeetingEndReading(_ apps: Set<String>, for session: RecordingSession?) {
+        isReadingAudioProcesses = false
+        // Ignore results that arrive after the session ended or was replaced.
+        guard let session, session === activeSession, isRecording, autoStopOnMeetingEnd else { return }
+        switch meetingEndWatcher.update(activeApps: apps, now: Date()) {
+        case .keepGoing:
+            clearMeetingEndCountdown()
+        case .countdown(let secondsLeft):
+            meetingEndSecondsLeft = secondsLeft
+            if floatingMode != .meetingEnding {
+                setFloatingMode(.meetingEnding)
+            }
+        case .stop:
+            meetingEndSecondsLeft = nil
+            stopRecording()
+        }
+    }
+
+    private func clearMeetingEndCountdown() {
+        guard meetingEndSecondsLeft != nil else { return }
+        meetingEndSecondsLeft = nil
+        updateFloatingBubbleVisibility()
+    }
+
+    public func keepRecordingAfterMeetingEnd() {
+        meetingEndWatcher.keepRecording()
+        clearMeetingEndCountdown()
+    }
+
+    public func stopAfterMeetingEnd() {
+        meetingEndSecondsLeft = nil
+        stopRecording()
     }
 
     public func updateActiveTitle(_ newTitle: String) {

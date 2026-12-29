@@ -13,6 +13,8 @@ struct FloatingWindowView: View {
                 MeetingPromptPillView(appState: appState, meeting: meeting)
             case .recordingBubble:
                 RecordingBubbleView(appState: appState)
+            case .meetingEnding:
+                MeetingEndingPillView(appState: appState)
             }
         }
     }
@@ -86,6 +88,90 @@ private struct MeetingPromptPillView: View {
                 .fixedSize()
                 .onHover { isHoveringDismiss = $0 }
                 .help("Dismiss for 15 minutes")
+            }
+            .fixedSize()
+        }
+        .padding(.leading, 9)
+        .padding(.trailing, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(ZDS.borderDefault, lineWidth: 0.75)
+        )
+        .clipShape(Capsule())
+    }
+}
+
+// MARK: - Meeting Ending Countdown Pill
+
+private struct MeetingEndingPillView: View {
+    let appState: AppState
+    @State private var isHoveringKeep = false
+    @State private var isHoveringStop = false
+
+    var body: some View {
+        HStack(spacing: ZDS.Space.sm) {
+            ZStack {
+                Circle()
+                    .fill(ZDS.actionDangerSubtle)
+                    .frame(width: 28, height: 28)
+                Image(systemName: "phone.down.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(ZDS.actionDanger)
+            }
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Meeting ended")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(ZDS.textPrimary)
+                    .lineLimit(1)
+                Text("Stopping in \(appState.meetingEndSecondsLeft ?? 0)s")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(ZDS.textMuted)
+                    .lineLimit(1)
+                    .monospacedDigit()
+            }
+            .layoutPriority(1)
+
+            Spacer(minLength: ZDS.Space.xs)
+
+            HStack(spacing: ZDS.Space.xs) {
+                Button {
+                    appState.keepRecordingAfterMeetingEnd()
+                } label: {
+                    Text("Keep recording")
+                        .font(.system(size: 11, weight: .semibold))
+                        .fixedSize()
+                        .foregroundStyle(ZDS.textPrimary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            isHoveringKeep ? ZDS.surfaceActive : ZDS.surfaceMuted,
+                            in: Capsule()
+                        )
+                }
+                .buttonStyle(ZDSPressStyle())
+                .fixedSize()
+                .onHover { isHoveringKeep = $0 }
+
+                Button {
+                    appState.stopAfterMeetingEnd()
+                } label: {
+                    Text("Stop now")
+                        .font(.system(size: 11, weight: .semibold))
+                        .fixedSize()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            isHoveringStop ? ZDS.actionDangerHover : ZDS.actionDanger,
+                            in: Capsule()
+                        )
+                }
+                .buttonStyle(ZDSPressStyle())
+                .fixedSize()
+                .onHover { isHoveringStop = $0 }
             }
             .fixedSize()
         }
