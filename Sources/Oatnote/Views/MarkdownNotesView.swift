@@ -15,6 +15,10 @@ struct MarkdownNotesView: View {
     var externalPreviewBinding: Binding<Bool>? = nil
     /// Search text to highlight in the notes (display only, never saved).
     var highlightQuery: String = ""
+    /// Folder that note image links (`attachments/...`) are relative to.
+    var imageBaseURL: URL? = nil
+    /// Stores a pasted PNG and returns its relative path. When nil, pasting behaves as plain text.
+    var onPasteImage: ((Data) -> String?)? = nil
 
     @State private var localIsPreview = false
 
@@ -53,14 +57,16 @@ struct MarkdownNotesView: View {
             }
 
             if isPreview {
-                MarkdownRenderedPreview(text: $text, highlightQuery: highlightQuery)
+                MarkdownRenderedPreview(text: $text, highlightQuery: highlightQuery, imageBaseURL: imageBaseURL)
                     .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .topLeading)
             } else {
                 GrowingMarkdownEditor(
                     text: $text,
                     placeholder: placeholder,
                     minHeight: minHeight,
-                    highlightQuery: highlightQuery
+                    highlightQuery: highlightQuery,
+                    imageBaseURL: imageBaseURL,
+                    onPasteImage: onPasteImage
                 )
             }
         }
@@ -74,6 +80,8 @@ private struct GrowingMarkdownEditor: NSViewRepresentable {
     let placeholder: String
     let minHeight: CGFloat
     var highlightQuery: String = ""
+    var imageBaseURL: URL? = nil
+    var onPasteImage: ((Data) -> String?)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -83,6 +91,8 @@ private struct GrowingMarkdownEditor: NSViewRepresentable {
         let container = MarkdownEditorContainerView(placeholder: placeholder)
         container.textView.delegate = context.coordinator
         container.textView.searchQuery = highlightQuery
+        container.textView.imageBaseURL = imageBaseURL
+        container.textView.onPasteImage = onPasteImage
         container.setText(text)
         return container
     }
@@ -93,7 +103,9 @@ private struct GrowingMarkdownEditor: NSViewRepresentable {
             nsView.textView.searchQuery = highlightQuery
             nsView.textView.applyMarkdownHighlighting()
         }
-        if nsView.textView.string != text {
+        nsView.textView.imageBaseURL = imageBaseURL
+        nsView.textView.onPasteImage = onPasteImage
+        if nsView.textView.markdownString() != text {
             nsView.setText(text)
         }
         nsView.placeholder = placeholder
@@ -116,7 +128,7 @@ private struct GrowingMarkdownEditor: NSViewRepresentable {
 
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? MarkdownTextView else { return }
-            let updated = textView.string
+            let updated = textView.markdownString()
             textView.applyMarkdownHighlighting()
             if parent.text != updated {
                 parent.text = updated
@@ -182,14 +194,15 @@ final class MarkdownEditorContainerView: NSView {
 
     func setText(_ newText: String) {
         let savedRanges = textView.selectedRanges
-        textView.string = newText
+        textView.loadMarkdown(newText)
         textView.applyMarkdownHighlighting()
+        textView.resizeAttachments(toWidth: bounds.width)
         if !savedRanges.isEmpty,
            let first = savedRanges.first?.rangeValue,
-           first.location + first.length <= (newText as NSString).length {
+           first.location + first.length <= (textView.textStorage?.length ?? 0) {
             textView.selectedRanges = savedRanges
         }
-        placeholderField.isHidden = !newText.isEmpty
+        placeholderField.isHidden = (textView.textStorage?.length ?? 0) > 0
         invalidateIntrinsicContentSize()
     }
 
@@ -202,7 +215,8 @@ final class MarkdownEditorContainerView: NSView {
             container.containerSize = NSSize(width: max(bounds.width, 1), height: .greatestFiniteMagnitude)
         }
         placeholderField.frame = NSRect(x: 0, y: 2, width: bounds.width, height: 24)
-        placeholderField.isHidden = !textView.string.isEmpty
+        placeholderField.isHidden = (textView.textStorage?.length ?? 0) > 0
+        textView.resizeAttachments(toWidth: bounds.width)
     }
 
     func measuredHeight(forWidth width: CGFloat) -> CGFloat {
@@ -218,14 +232,153 @@ final class MarkdownEditorContainerView: NSView {
     }
 }
 
+/// An inline image in the notes editor. Saved as `markdown` (`![](attachments/...)`).
+final class NoteImageAttachment: NSTextAttachment {
+    let markdown: String
+    let loadedImage: NSImage
+
+    init(markdown: String, image: NSImage) {
+        self.markdown = markdown
+        self.loadedImage = image
+        super.init(data: nil, ofType: nil)
+        self.image = image
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    /// Fits the image in `width` and 360 pt of height, keeping its aspect ratio and never enlarging it.
+    func fit(toWidth width: CGFloat) {
+        let size = loadedImage.size
+        guard size.width > 0, size.height > 0 else { return }
+        let scale = min(1, max(width, 1) / size.width, 360 / size.height)
+        bounds = CGRect(x: 0, y: 0, width: floor(size.width * scale), height: floor(size.height * scale))
+    }
+}
+
 final class MarkdownTextView: NSTextView {
     weak var enclosingContainer: MarkdownEditorContainerView?
+    var imageBaseURL: URL?
+    var onPasteImage: ((Data) -> String?)?
+    private var attachmentWidth: CGFloat = 0
     /// Search matches are painted as a background attribute after Markdown styling; the string is untouched.
     var searchQuery: String = ""
 
     override func didChangeText() {
         super.didChangeText()
         enclosingContainer?.layoutSubtreeIfNeeded()
+    }
+
+    /// Replaces the contents with `text`, turning each image link whose file loads into an inline attachment.
+    func loadMarkdown(_ text: String) {
+        guard let storage = textStorage else { return }
+        let result = NSMutableAttributedString()
+        let nsText = text as NSString
+        var cursor = 0
+        if let base = imageBaseURL {
+            for link in NoteImageLinks.matches(in: text) {
+                guard let image = NSImage(contentsOf: base.appendingPathComponent(link.path)) else { continue }
+                result.append(NSAttributedString(string: nsText.substring(with: NSRange(location: cursor, length: link.range.location - cursor))))
+                result.append(attachmentString(markdown: link.markdown, image: image))
+                cursor = link.range.location + link.range.length
+            }
+        }
+        result.append(NSAttributedString(string: nsText.substring(from: cursor)))
+        storage.setAttributedString(result)
+    }
+
+    private func attachmentString(markdown: String, image: NSImage) -> NSAttributedString {
+        let attachment = NoteImageAttachment(markdown: markdown, image: image)
+        attachment.fit(toWidth: attachmentWidth > 0 ? attachmentWidth : 10_000)
+        return NSAttributedString(attachment: attachment)
+    }
+
+    /// The Markdown text, with each inline image turned back into its `![](path)` link.
+    func markdownString() -> String {
+        guard let storage = textStorage else { return string }
+        var output = ""
+        let nsString = storage.string as NSString
+        var cursor = 0
+        storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            guard let attachment = value as? NoteImageAttachment else { return }
+            output += nsString.substring(with: NSRange(location: cursor, length: range.location - cursor))
+            output += attachment.markdown
+            cursor = range.location + range.length
+        }
+        output += nsString.substring(from: cursor)
+        return output
+    }
+
+    func resizeAttachments(toWidth width: CGFloat) {
+        guard let storage = textStorage, width > 0, abs(width - attachmentWidth) > 0.5 else { return }
+        attachmentWidth = width
+        var changed = false
+        storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, _, _ in
+            if let attachment = value as? NoteImageAttachment {
+                attachment.fit(toWidth: width)
+                changed = true
+            }
+        }
+        if changed {
+            layoutManager?.invalidateLayout(forCharacterRange: NSRange(location: 0, length: storage.length), actualCharacterRange: nil)
+            enclosingContainer?.invalidateIntrinsicContentSize()
+        }
+    }
+
+    override func paste(_ sender: Any?) {
+        guard onPasteImage != nil else { return super.paste(sender) }
+        let pasteboard = NSPasteboard.general
+        let fileURLs = (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        let types = (pasteboard.types ?? []).map(\.rawValue)
+        var pngs: [Data] = []
+        switch NotePasteboard.classify(typeIdentifiers: types, fileURLs: fileURLs) {
+        case .text:
+            return super.paste(sender)
+        case .imageData:
+            if let data = pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff),
+               let png = Self.pngData(from: data) {
+                pngs.append(png)
+            }
+        case .imageFiles(let urls):
+            for url in urls {
+                if let data = try? Data(contentsOf: url), let png = Self.pngData(from: data) { pngs.append(png) }
+            }
+        }
+        guard !pngs.isEmpty else { return super.paste(sender) }
+        insertImages(pngs)
+    }
+
+    private static func pngData(from data: Data) -> Data? {
+        NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:])
+    }
+
+    private func insertImages(_ pngs: [Data]) {
+        guard let storage = textStorage, let base = imageBaseURL, let save = onPasteImage else { return }
+        let range = selectedRange()
+        let nsText = storage.string as NSString
+        let insertion = NSMutableAttributedString()
+        let baseAttrs = MarkdownHighlighter.baseAttributes()
+        var added = 0
+        for png in pngs {
+            guard let path = save(png), let image = NSImage(contentsOf: base.appendingPathComponent(path)) else { continue }
+            let atLineStart = added > 0 ? true : (range.location == 0 || nsText.character(at: range.location - 1) == 10)
+            if !atLineStart { insertion.append(NSAttributedString(string: "\n", attributes: baseAttrs)) }
+            insertion.append(attachmentString(markdown: "![](\(path))", image: image))
+            insertion.append(NSAttributedString(string: "\n", attributes: baseAttrs))
+            added += 1
+        }
+        guard added > 0 else { return }
+        // The last image already ends with a newline; drop it if the text after the selection starts with one.
+        let after = range.location + range.length
+        if after < nsText.length, nsText.character(at: after) == 10 {
+            insertion.deleteCharacters(in: NSRange(location: insertion.length - 1, length: 1))
+        }
+        guard shouldChangeText(in: range, replacementString: insertion.string) else { return }
+        storage.replaceCharacters(in: range, with: insertion)
+        didChangeText()
+        setSelectedRange(NSRange(location: range.location + insertion.length, length: 0))
     }
 
     func applyMarkdownHighlighting() {
@@ -357,7 +510,14 @@ private enum MarkdownHighlighter {
         storage.beginEditing()
         defer { storage.endEditing() }
 
+        var attachments: [(NSRange, Any)] = []
+        storage.enumerateAttribute(.attachment, in: fullRange) { value, range, _ in
+            if let value { attachments.append((range, value)) }
+        }
         storage.setAttributes(baseAttributes(), range: fullRange)
+        for (range, value) in attachments {
+            storage.addAttribute(.attachment, value: value, range: range)
+        }
 
         // Block-level line styling
         nsText.enumerateSubstrings(in: fullRange, options: .byLines) { lineOpt, lineRange, _, _ in
@@ -466,6 +626,7 @@ private enum MarkdownHighlighter {
 private struct MarkdownRenderedPreview: View {
     @Binding var text: String
     var highlightQuery: String = ""
+    var imageBaseURL: URL? = nil
 
     private var lines: [String] {
         text.components(separatedBy: .newlines)
@@ -485,6 +646,12 @@ private struct MarkdownRenderedPreview: View {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         if trimmed.isEmpty {
             Spacer().frame(height: 4)
+        } else if let image = loadedImage(forLine: trimmed) {
+            Image(nsImage: image)
+                .resizable()
+                .scaledToFit()
+                .frame(maxHeight: 360, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
         } else if trimmed.hasPrefix("### ") {
             inlineMarkdown(String(trimmed.dropFirst(4)))
                 .font(.system(size: 15.5, weight: .bold))
@@ -534,6 +701,14 @@ private struct MarkdownRenderedPreview: View {
                 .font(.system(size: 14))
                 .lineSpacing(4)
         }
+    }
+
+    /// The image for a line that is exactly one image link, or nil (the raw line then renders as text).
+    private func loadedImage(forLine trimmed: String) -> NSImage? {
+        guard let base = imageBaseURL,
+              let link = NoteImageLinks.matches(in: trimmed).first,
+              link.range.location == 0, link.range.length == (trimmed as NSString).length else { return nil }
+        return NSImage(contentsOf: base.appendingPathComponent(link.path))
     }
 
     private func inlineMarkdown(_ raw: String) -> Text {

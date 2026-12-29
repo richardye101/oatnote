@@ -744,3 +744,11 @@ struct OatnoteCoreTests {
     #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent(pathA).path))
     #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent(pathB).path))
 }
+
+@Test func pasteClassification() {
+    let png = URL(fileURLWithPath: "/tmp/shot.png"), pdf = URL(fileURLWithPath: "/tmp/a.pdf")
+    #expect(NotePasteboard.classify(typeIdentifiers: ["public.png"], fileURLs: []) == .imageData)
+    #expect(NotePasteboard.classify(typeIdentifiers: ["public.file-url", "public.tiff", "public.utf8-plain-text"], fileURLs: [png]) == .imageFiles([png]))
+    #expect(NotePasteboard.classify(typeIdentifiers: ["public.file-url", "public.tiff", "public.utf8-plain-text"], fileURLs: [pdf]) == .text)
+    #expect(NotePasteboard.classify(typeIdentifiers: ["public.html", "public.utf8-plain-text", "public.tiff"], fileURLs: []) == .text)
+}

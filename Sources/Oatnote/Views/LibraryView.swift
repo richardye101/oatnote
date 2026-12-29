@@ -479,7 +479,11 @@ private struct LiveMeetingDetailView: View {
                                         minHeight: 110,
                                         showHeader: false,
                                         showModeToggle: false,
-                                        externalPreviewBinding: $isPreview
+                                        externalPreviewBinding: $isPreview,
+                                        imageBaseURL: appState.store.directory,
+                                        onPasteImage: appState.activeRecordingID.map { id in
+                                            { data in appState.saveNoteImage(data, meetingID: id) }
+                                        }
                                     )
                                     .id("live-notes-top")
                                     .padding(.top, 2)
@@ -826,7 +830,9 @@ private struct MeetingDetailView: View {
                                         showHeader: false,
                                         showModeToggle: false,
                                         externalPreviewBinding: $isPreview,
-                                        highlightQuery: searchQuery
+                                        highlightQuery: searchQuery,
+                                        imageBaseURL: appState.store.directory,
+                                        onPasteImage: { data in appState.saveNoteImage(data, meetingID: record.id) }
                                     )
                                     .id("saved-notes-top")
                                     .onChange(of: editedNotes) { _, _ in scheduleAutoSave() }
