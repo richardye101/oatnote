@@ -28,6 +28,7 @@ public final class AppState {
     private var meetingEndTimer: Timer?
     private var meetingEndWatcher = MeetingEndWatcher()
     private var isReadingAudioProcesses = false
+    private var isStopping = false
 
     // Floating bubble & main app window state
     public var floatingMode: FloatingWindowMode = .hidden
@@ -520,7 +521,8 @@ public final class AppState {
             stopRequestedDuringStart = true
             return
         }
-        guard let session = activeSession else { return }
+        guard let session = activeSession, !isStopping else { return }
+        isStopping = true
         Task {
             await finishAndTeardown(session: session)
         }
@@ -531,11 +533,20 @@ public final class AppState {
             stopRequestedDuringStart = true
             try? await Task.sleep(for: .milliseconds(50))
         }
+        // A stop already in progress finishes the teardown; wait for it instead of starting another.
+        while isStopping {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
         guard let session = activeSession else { return }
+        isStopping = true
         await finishAndTeardown(session: session)
     }
 
     private func finishAndTeardown(session: RecordingSession) async {
+        isStopping = true
+        defer { isStopping = false }
+        stopMeetingEndTimer()
+        meetingEndSecondsLeft = nil
         session.updateTitle(activeTitle)
         session.updateNotes(activeNotes)
 
@@ -574,7 +585,7 @@ public final class AppState {
     }
 
     private func meetingEndTick() {
-        guard activeSession != nil, isRecording else { return }
+        guard activeSession != nil, isRecording, !isStopping else { return }
         guard autoStopOnMeetingEnd else {
             clearMeetingEndCountdown()
             return
@@ -594,7 +605,7 @@ public final class AppState {
     private func applyMeetingEndReading(_ apps: Set<String>, for session: RecordingSession?) {
         isReadingAudioProcesses = false
         // Ignore results that arrive after the session ended or was replaced.
-        guard let session, session === activeSession, isRecording, autoStopOnMeetingEnd else { return }
+        guard let session, session === activeSession, isRecording, !isStopping, autoStopOnMeetingEnd else { return }
         switch meetingEndWatcher.update(activeApps: apps, now: Date()) {
         case .keepGoing:
             clearMeetingEndCountdown()
@@ -604,6 +615,7 @@ public final class AppState {
                 setFloatingMode(.meetingEnding)
             }
         case .stop:
+            stopMeetingEndTimer()
             meetingEndSecondsLeft = nil
             stopRecording()
         }
@@ -621,6 +633,7 @@ public final class AppState {
     }
 
     public func stopAfterMeetingEnd() {
+        stopMeetingEndTimer()
         meetingEndSecondsLeft = nil
         stopRecording()
     }
