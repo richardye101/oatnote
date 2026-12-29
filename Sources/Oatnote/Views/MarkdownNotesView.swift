@@ -273,7 +273,11 @@ final class MarkdownTextView: NSTextView {
 
     /// Replaces the contents with `text`, turning each image link whose file loads into an inline attachment.
     func loadMarkdown(_ text: String) {
-        guard let storage = textStorage else { return }
+        textStorage?.setAttributedString(attributedMarkdown(text))
+    }
+
+    /// Builds attributed text from Markdown, turning each image link whose file loads into an attachment.
+    private func attributedMarkdown(_ text: String) -> NSAttributedString {
         let result = NSMutableAttributedString()
         let nsText = text as NSString
         var cursor = 0
@@ -286,7 +290,7 @@ final class MarkdownTextView: NSTextView {
             }
         }
         result.append(NSAttributedString(string: nsText.substring(from: cursor)))
-        storage.setAttributedString(result)
+        return result
     }
 
     private func attachmentString(markdown: String, image: NSImage) -> NSAttributedString {
@@ -298,17 +302,44 @@ final class MarkdownTextView: NSTextView {
     /// The Markdown text, with each inline image turned back into its `![](path)` link.
     func markdownString() -> String {
         guard let storage = textStorage else { return string }
+        return markdownString(in: NSRange(location: 0, length: storage.length))
+    }
+
+    private func markdownString(in target: NSRange) -> String {
+        guard let storage = textStorage else { return string }
         var output = ""
         let nsString = storage.string as NSString
-        var cursor = 0
-        storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+        var cursor = target.location
+        storage.enumerateAttribute(.attachment, in: target) { value, range, _ in
             guard let attachment = value as? NoteImageAttachment else { return }
             output += nsString.substring(with: NSRange(location: cursor, length: range.location - cursor))
             output += attachment.markdown
             cursor = range.location + range.length
         }
-        output += nsString.substring(from: cursor)
+        output += nsString.substring(with: NSRange(location: cursor, length: target.location + target.length - cursor))
         return output
+    }
+
+    /// Copy and cut write Markdown, so inline images survive as `![](path)` links instead of U+FFFC.
+    override func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
+        let range = selectedRange()
+        guard range.length > 0, textStorage != nil else { return super.writeSelection(to: pboard, types: types) }
+        pboard.declareTypes([.string], owner: nil)
+        return pboard.setString(markdownString(in: range), forType: .string)
+    }
+
+    /// Pastes plain text, restoring any image links whose files exist as inline images.
+    private func pasteText(_ sender: Any?) {
+        guard imageBaseURL != nil,
+              let text = NSPasteboard.general.string(forType: .string),
+              !NoteImageLinks.matches(in: text).isEmpty else { return super.paste(sender) }
+        let attributed = attributedMarkdown(text)
+        guard attributed.string != text else { return super.paste(sender) }
+        let range = selectedRange()
+        guard shouldChangeText(in: range, replacementString: attributed.string) else { return }
+        textStorage?.replaceCharacters(in: range, with: attributed)
+        didChangeText()
+        setSelectedRange(NSRange(location: range.location + attributed.length, length: 0))
     }
 
     func resizeAttachments(toWidth width: CGFloat) {
@@ -335,7 +366,7 @@ final class MarkdownTextView: NSTextView {
         var pngs: [Data] = []
         switch NotePasteboard.classify(typeIdentifiers: types, fileURLs: fileURLs) {
         case .text:
-            return super.paste(sender)
+            return pasteText(sender)
         case .imageData:
             if let data = pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff),
                let png = Self.pngData(from: data) {
