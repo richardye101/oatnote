@@ -59,7 +59,7 @@ struct SettingsView: View {
                     settingsDivider
                     settingsToggleRow(
                         title: "Stop recording when the meeting ends",
-                        detail: "When Teams, Zoom or a browser call lets go of your mic, wait 15 seconds, then stop and save",
+                        detail: "When Teams, Zoom or a browser call lets go of your mic, count down 15 seconds, then stop and save",
                         isOn: $appState.autoStopOnMeetingEnd
                     )
                     settingsDivider

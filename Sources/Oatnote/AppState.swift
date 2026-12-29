@@ -165,7 +165,10 @@ public final class AppState {
     public var autoStopOnMeetingEnd: Bool {
         didSet {
             defaults.set(autoStopOnMeetingEnd, forKey: Keys.autoStopOnMeetingEnd)
-            if !autoStopOnMeetingEnd { clearMeetingEndCountdown() }
+            if !autoStopOnMeetingEnd {
+                meetingEndWatcher.keepRecording()
+                clearMeetingEndCountdown()
+            }
         }
     }
 
@@ -313,7 +316,7 @@ public final class AppState {
 
     private func updateFloatingBubbleVisibility() {
         guard isRecording || activeSession != nil else { return }
-        if meetingEndSecondsLeft != nil { return }
+        if meetingEndSecondsLeft != nil || isStopping { return }
         let hiddenByOpenWindow = hideBubbleWhileWindowOpen && isMainWindowOpen
         let shouldShow = showFloatingBubbleWhileRecording && !isBubbleTemporarilyHidden
             && !isMainWindowVisible && !hiddenByOpenWindow
@@ -545,6 +548,8 @@ public final class AppState {
     private func finishAndTeardown(session: RecordingSession) async {
         isStopping = true
         defer { isStopping = false }
+        // Drop the countdown pill right away; its Keep recording button does nothing while saving.
+        if floatingMode == .meetingEnding { setFloatingMode(.hidden) }
         stopMeetingEndTimer()
         meetingEndSecondsLeft = nil
         session.updateTitle(activeTitle)
@@ -573,9 +578,11 @@ public final class AppState {
         meetingEndTimer?.invalidate()
         meetingEndWatcher = MeetingEndWatcher()
         isReadingAudioProcesses = false
-        meetingEndTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.meetingEndTick() }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        meetingEndTimer = timer
     }
 
     private func stopMeetingEndTimer() {
@@ -853,7 +860,7 @@ public final class AppState {
     public func deleteMeeting(_ record: MeetingRecord) {
         do {
             try store.delete(record)
-            store.deleteAttachments(for: record.id)
+            store.deleteAttachments(for: record.id, keeping: savedMeetings)
             meetingVoiceStore.delete(record.id)
             voicesByMeeting[record.id] = nil
             savedMeetings.removeAll { $0.id == record.id }
