@@ -745,12 +745,30 @@ struct OatnoteCoreTests {
     #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent(pathB).path))
 }
 
+@Test func deleteAttachmentsKeepsImagesOtherMeetingsReference() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let store = TranscriptStore(directory: dir)
+    let a = UUID(), b = UUID()
+    let shared = try store.saveAttachment(pngData: Data([1]), meetingID: a)
+    let unshared = try store.saveAttachment(pngData: Data([2]), meetingID: a)
+    let other = MeetingRecord(id: b, title: "B", startedAt: Date(), notes: "pasted ![](\(shared))")
+    store.deleteAttachments(for: a, keeping: [other])
+    #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent(shared).path))
+    #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent(unshared).path))
+}
+
 @Test func pasteClassification() {
     let png = URL(fileURLWithPath: "/tmp/shot.png"), pdf = URL(fileURLWithPath: "/tmp/a.pdf")
-    #expect(NotePasteboard.classify(typeIdentifiers: ["public.png"], fileURLs: []) == .imageData)
-    #expect(NotePasteboard.classify(typeIdentifiers: ["public.file-url", "public.tiff", "public.utf8-plain-text"], fileURLs: [png]) == .imageFiles([png]))
-    #expect(NotePasteboard.classify(typeIdentifiers: ["public.file-url", "public.tiff", "public.utf8-plain-text"], fileURLs: [pdf]) == .text)
-    #expect(NotePasteboard.classify(typeIdentifiers: ["public.html", "public.utf8-plain-text", "public.tiff"], fileURLs: []) == .text)
+    func kind(_ t: [String], _ f: [URL] = [], _ text: String? = nil) -> NotePasteKind {
+        NotePasteboard.classify(typeIdentifiers: t, fileURLs: f, plainText: text)
+    }
+    #expect(kind(["public.png"]) == .imageData)
+    #expect(kind(["public.file-url", "public.tiff", "public.utf8-plain-text"], [png], "shot.png") == .imageFiles([png]))
+    #expect(kind(["public.file-url", "public.tiff", "public.utf8-plain-text"], [pdf], "a.pdf") == .text)
+    #expect(kind(["public.html", "public.utf8-plain-text", "public.tiff"], [], "A normal sentence here.") == .text)
+    #expect(kind(["public.png", "public.utf8-plain-text"], [], "https://example.com/a.png") == .imageData)
+    #expect(kind(["public.tiff", "public.utf8-plain-text"], [], "hello world") == .text)
+    #expect(kind(["public.png"], [], nil) == .imageData)
 }
 
 @Test func meetingEndCountsDownAndStops() {

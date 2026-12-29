@@ -283,7 +283,7 @@ final class MarkdownTextView: NSTextView {
         var cursor = 0
         if let base = imageBaseURL {
             for link in NoteImageLinks.matches(in: text) {
-                guard let image = NSImage(contentsOf: base.appendingPathComponent(link.path)) else { continue }
+                guard let image = NoteImageCache.image(at: base.appendingPathComponent(link.path)) else { continue }
                 result.append(NSAttributedString(string: nsText.substring(with: NSRange(location: cursor, length: link.range.location - cursor))))
                 result.append(attachmentString(markdown: link.markdown, image: image))
                 cursor = link.range.location + link.range.length
@@ -364,7 +364,7 @@ final class MarkdownTextView: NSTextView {
         let fileURLs = (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
         let types = (pasteboard.types ?? []).map(\.rawValue)
         var pngs: [Data] = []
-        switch NotePasteboard.classify(typeIdentifiers: types, fileURLs: fileURLs) {
+        switch NotePasteboard.classify(typeIdentifiers: types, fileURLs: fileURLs, plainText: pasteboard.string(forType: .string)) {
         case .text:
             return pasteText(sender)
         case .imageData:
@@ -450,12 +450,16 @@ final class MarkdownTextView: NSTextView {
 
     private func wrapSelection(with marker: String) {
         let range = selectedRange()
-        let current = (string as NSString).substring(with: range)
-        let replacement = "\(marker)\(current)\(marker)"
-        if shouldChangeText(in: range, replacementString: replacement) {
-            replaceCharacters(in: range, with: replacement)
+        guard let storage = textStorage else { return }
+        // Build the replacement attributed so inline image attachments in the selection survive.
+        let replacement = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: range))
+        let markerString = NSAttributedString(string: marker, attributes: typingAttributes)
+        replacement.insert(markerString, at: 0)
+        replacement.append(markerString)
+        if shouldChangeText(in: range, replacementString: replacement.string) {
+            storage.replaceCharacters(in: range, with: replacement)
             didChangeText()
-            let cursorOffset = range.location + marker.count + (current as NSString).length
+            let cursorOffset = range.location + (marker as NSString).length + range.length
             setSelectedRange(NSRange(location: cursorOffset, length: 0))
         }
     }
@@ -681,7 +685,7 @@ private struct MarkdownRenderedPreview: View {
             Image(nsImage: image)
                 .resizable()
                 .scaledToFit()
-                .frame(maxHeight: 360, alignment: .leading)
+                .frame(maxWidth: image.size.width, maxHeight: min(360, image.size.height), alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
         } else if trimmed.hasPrefix("### ") {
             inlineMarkdown(String(trimmed.dropFirst(4)))
@@ -739,7 +743,7 @@ private struct MarkdownRenderedPreview: View {
         guard let base = imageBaseURL,
               let link = NoteImageLinks.matches(in: trimmed).first,
               link.range.location == 0, link.range.length == (trimmed as NSString).length else { return nil }
-        return NSImage(contentsOf: base.appendingPathComponent(link.path))
+        return NoteImageCache.image(at: base.appendingPathComponent(link.path))
     }
 
     private func inlineMarkdown(_ raw: String) -> Text {
@@ -766,5 +770,19 @@ private struct MarkdownRenderedPreview: View {
             mutable[lineIndex].replaceSubrange(range, with: "- [ ] ")
         }
         text = mutable.joined(separator: "\n")
+    }
+}
+
+/// Decoded note images by file URL, shared by the editor and the preview so redraws do not hit the disk.
+@MainActor
+enum NoteImageCache {
+    private static let cache = NSCache<NSURL, NSImage>()
+
+    static func image(at url: URL) -> NSImage? {
+        let key = url as NSURL
+        if let cached = cache.object(forKey: key) { return cached }
+        guard let image = NSImage(contentsOf: url) else { return nil }
+        cache.setObject(image, forKey: key)
+        return image
     }
 }

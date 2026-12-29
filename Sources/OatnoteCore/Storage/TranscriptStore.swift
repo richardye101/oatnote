@@ -96,13 +96,16 @@ public final class TranscriptStore: @unchecked Sendable {
         return "attachments/\(fileName)"
     }
 
-    /// Removes every image saved for a meeting. Best effort: failures are ignored.
-    public func deleteAttachments(for meetingID: UUID) {
+    /// Removes every image saved for a meeting, except images still linked from the notes of
+    /// `keeping` meetings (pasted notes can carry another meeting's image link). Best effort.
+    public func deleteAttachments(for meetingID: UUID, keeping others: [MeetingRecord] = []) {
+        let referenced = Set(others.filter { $0.id != meetingID }.flatMap { NoteImageLinks.matches(in: $0.notes).map(\.path) })
         let prefix = "\(meetingID.uuidString)-"
         guard let files = try? FileManager.default.contentsOfDirectory(
             at: attachmentsDirectory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
         ) else { return }
-        for file in files where file.lastPathComponent.hasPrefix(prefix) && file.pathExtension == "png" {
+        for file in files where file.lastPathComponent.hasPrefix(prefix) && file.pathExtension == "png"
+            && !referenced.contains("attachments/\(file.lastPathComponent)") {
             try? FileManager.default.removeItem(at: file)
         }
     }
