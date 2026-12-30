@@ -63,7 +63,16 @@ public final class RecordingSession {
     private var accumulatedDuration: TimeInterval
     private var segmentStartedAt: Date?
     private var latestSpansByTrack: [TranscriptTrack: [DiarizedSpan]] = [.you: [], .others: []]
-    private var manualRenamesByGroupKey: [String: String] = [:]
+    /// Names you gave, keyed by track and voice (see `renameKey`).
+    private var manualRenames: [String: String] = [:]
+
+    private static func renameKey(_ track: TranscriptTrack, _ speakerID: String) -> String {
+        "\(track.rawValue)|\(speakerID)"
+    }
+
+    private func manualName(_ track: TranscriptTrack, _ speakerID: String) -> String? {
+        manualRenames[Self.renameKey(track, speakerID)]
+    }
     private var volatileYou = ""
     private var volatileOthers = ""
     private var micLevel: Float = 0
@@ -104,21 +113,17 @@ public final class RecordingSession {
         record.notes = notes
     }
 
-    public func renameSpeaker(groupKey: String, to newName: String, rememberVoice: Bool) async {
+    /// Renames one voice on one track. The diarizer's own speaker is left as it is, because the same
+    /// voice can be heard on the other track, where the name must not change.
+    public func renameSpeaker(track: TranscriptTrack, groupKey: String, to newName: String, rememberVoice: Bool) async {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        manualRenamesByGroupKey[groupKey] = trimmed
-        await speakerDiarizer.applyRename(speakerID: groupKey, newName: trimmed)
+        manualRenames[Self.renameKey(track, groupKey)] = trimmed
 
-        var changed = false
-        for i in record.segments.indices {
-            if record.segments[i].speakerGroupKey == groupKey || record.segments[i].displaySpeakerName == groupKey {
-                record.segments[i].speakerName = trimmed
-                changed = true
-            }
-        }
-        if changed {
+        let before = record.segments
+        record.segments = SpeakerRename.renaming(record.segments, track: track, groupKey: groupKey, to: trimmed)
+        if record.segments != before {
             callbacks.onSegmentsChanged(record.chronologicalSegments)
             persistSilently()
         }
@@ -396,7 +401,7 @@ public final class RecordingSession {
                     spans: latestSpansByTrack[.you] ?? []
                 )
                 : nil
-            let resolvedName = matched.map { manualRenamesByGroupKey[$0.speakerID] ?? $0.displayName }
+            let resolvedName = matched.map { manualName(.you, $0.speakerID) ?? $0.displayName }
             record.segments.append(
                 TranscriptSegment(
                     speaker: .you,
@@ -417,7 +422,7 @@ public final class RecordingSession {
                     spans: latestSpansByTrack[.others] ?? []
                 )
                 : nil
-            let resolvedName = matched.map { manualRenamesByGroupKey[$0.speakerID] ?? $0.displayName }
+            let resolvedName = matched.map { manualName(.others, $0.speakerID) ?? $0.displayName }
             record.segments.append(
                 TranscriptSegment(
                     speaker: .others,
@@ -445,7 +450,7 @@ public final class RecordingSession {
 
         var updatedAny = false
         for idx in record.segments.indices where record.segments[idx].speaker == track {
-            if let existingKey = record.segments[idx].speakerID, manualRenamesByGroupKey[existingKey] != nil {
+            if let existingKey = record.segments[idx].speakerID, manualName(track, existingKey) != nil {
                 continue
             }
             if let match = SpeakerAlignment.match(
@@ -453,7 +458,7 @@ public final class RecordingSession {
                 endOffset: record.segments[idx].endOffset,
                 spans: spans
             ) {
-                let name = manualRenamesByGroupKey[match.speakerID] ?? match.displayName
+                let name = manualName(track, match.speakerID) ?? match.displayName
                 if record.segments[idx].speakerID != match.speakerID || record.segments[idx].speakerName != name {
                     record.segments[idx].speakerID = match.speakerID
                     record.segments[idx].speakerName = name
@@ -511,7 +516,7 @@ public final class RecordingSession {
                    spans: latestSpansByTrack[segment.speaker] ?? []
                ) {
                 segment.speakerID = match.speakerID
-                segment.speakerName = manualRenamesByGroupKey[match.speakerID] ?? match.displayName
+                segment.speakerName = manualName(segment.speaker, match.speakerID) ?? match.displayName
             }
             if isSystemAudioActive, dropEchoes(around: segment) {
                 return

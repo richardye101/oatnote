@@ -195,21 +195,22 @@ struct OatnoteCoreTests {
         #expect(taim.distance(to: unit(10, 20, mix: 0.3)) < 0.001)
         #expect(taim.distance(to: unit(10, 11, mix: 0.3)) > 0.001)
 
-        // Parker's only sample was really Taim's voice: renaming that speaker to Taim forgets Parker.
-        try store.learn(name: "Taim", embedding: unit(0, 1, mix: 0.1), correcting: "p1")
+        // Parker's only sample is exactly what this speaker taught: renaming to Taim moves it, and Parker goes.
+        try store.learn(name: "Taim", embedding: unit(0), correcting: "p1")
         #expect(store.loadAll().map(\.name) == ["Taim"])
 
-        // A correction leaves a saved voice's samples that are clearly someone else.
+        // A correction takes back only the sample this speaker taught, never similar ones.
         try store.upsert(name: "Mark", embedding: unit(30))
-        try store.upsert(name: "Mark", embedding: unit(40))
+        try store.upsert(name: "Mark", embedding: unit(40, 41, mix: 0.05))
+        try store.upsert(name: "Mark", embedding: unit(40, 41, mix: 0.1))
         let mark = try #require(store.loadAll().first { $0.name == "Mark" })
         try store.learn(name: "Jordan", embedding: unit(40, 41, mix: 0.1), correcting: mark.id)
         let corrected = try #require(store.loadAll().first { $0.name == "Mark" })
-        #expect(corrected.samples.count == 1)
-        #expect(corrected.distance(to: unit(30)) < 0.001)
+        #expect(corrected.samples.count == 2)
+        #expect(corrected.distance(to: unit(40, 41, mix: 0.05)) < 0.001)
         // Renaming to the matched voice's own name corrects nothing.
         try store.learn(name: "Mark", embedding: unit(30, 31, mix: 0.1), correcting: corrected.id)
-        #expect(store.loadAll().first { $0.name == "Mark" }?.samples.count == 2)
+        #expect(store.loadAll().first { $0.name == "Mark" }?.samples.count == 3)
     }
 
     @Test("Speaker matching uses a saved voice's closest sample and tracks what the speaker sounded like")
@@ -789,6 +790,49 @@ struct OatnoteCoreTests {
     #expect(NoteImageLinks.previewLine(of: "![](attachments/a.png)\n\n![x](attachments/b.png)") == "2 images")
     #expect(NoteImageLinks.previewLine(of: "![](attachments/a.png)") == "1 image")
     #expect(NoteImageLinks.previewLine(of: "  \n ") == nil)
+}
+
+@Test func transcriptKeepsTrackAndVoiceThroughSaving() throws {
+    let record = MeetingRecord(
+        title: "Sync",
+        startedAt: Date(timeIntervalSince1970: 1_766_070_000),
+        segments: [
+            // Your mic, matched to someone else's saved voice.
+            TranscriptSegment(speaker: .you, speakerID: "vp-pahul", speakerName: "Pahul Hallan", text: "Mine.", startOffset: 1, endOffset: 2),
+            // The call, renamed to You by mistake.
+            TranscriptSegment(speaker: .others, speakerID: "vp-pahul", speakerName: "You", text: "Hers.", startOffset: 3, endOffset: 4),
+            TranscriptSegment(speaker: .you, text: "Plain mic.", startOffset: 5, endOffset: 6),
+            TranscriptSegment(speaker: .others, speakerID: "speaker-3", speakerName: "Speaker 3", text: "Someone.", startOffset: 7, endOffset: 8)
+        ]
+    )
+    let md = TranscriptStore.serializeMarkdown(record)
+    #expect(md.contains("- **[00:01] Pahul Hallan:** Mine."))
+    #expect(md.contains("- **[00:05] You:** Plain mic.\n"))
+    let parsed = try #require(TranscriptStore.parseMarkdown(md)).segments
+    #expect(parsed.map(\.speaker) == [.you, .others, .you, .others])
+    #expect(parsed.map(\.speakerID) == ["vp-pahul", "vp-pahul", nil, "speaker-3"])
+    #expect(parsed.map(\.displaySpeakerName) == ["Pahul Hallan", "You", "You", "Speaker 3"])
+    #expect(parsed.map(\.text) == ["Mine.", "Hers.", "Plain mic.", "Someone."])
+    #expect(!TranscriptStore.serializeMarkdown(record, sourceMarkers: false).contains("<!--"))
+
+    // Files written before the marker still read as they did.
+    let legacy = TranscriptStore.parseMarkdown(md.replacingOccurrences(of: #" <!-- [^>]* -->"#, with: "", options: .regularExpression))
+    #expect(legacy?.segments.map(\.speaker) == [.others, .you, .you, .others])
+}
+
+@Test func renameChangesOnlySameVoiceOnSameTrack() {
+    let segments = [
+        TranscriptSegment(speaker: .you, speakerID: "vp-pahul", speakerName: "Pahul Hallan", text: "a", startOffset: 1, endOffset: 2),
+        TranscriptSegment(speaker: .others, speakerID: "vp-pahul", speakerName: "Pahul Hallan", text: "b", startOffset: 3, endOffset: 4),
+        TranscriptSegment(speaker: .others, speakerID: "speaker-3", speakerName: "Pahul Hallan", text: "c", startOffset: 5, endOffset: 6),
+        TranscriptSegment(speaker: .you, speakerID: "vp-pahul", speakerName: "Pahul Hallan", text: "d", startOffset: 7, endOffset: 8)
+    ]
+    let renamed = SpeakerRename.renaming(segments, track: .you, groupKey: "vp-pahul", to: "You")
+    #expect(renamed.map(\.displaySpeakerName) == ["You", "Pahul Hallan", "Pahul Hallan", "You"])
+    // Grouping stays as it was: renaming back finds the same lines.
+    #expect(renamed.map(\.speakerID) == segments.map(\.speakerID))
+    let back = SpeakerRename.renaming(renamed, track: .you, groupKey: "vp-pahul", to: "Pahul Hallan")
+    #expect(back.map(\.displaySpeakerName) == segments.map(\.displaySpeakerName))
 }
 
 @Test func pasteClassification() {

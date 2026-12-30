@@ -526,8 +526,8 @@ private struct LiveMeetingDetailView: View {
                                                     groupKey: segment.speakerGroupKey
                                                 ),
                                                 isIdentifying: appState.enableSpeakerDiarization && segment.isAwaitingSpeaker,
-                                                onRenameSpeaker: { key, newName, remember in
-                                                    appState.renameLiveSpeaker(groupKey: key, to: newName, rememberVoice: remember)
+                                                onRenameSpeaker: { track, key, newName, remember in
+                                                    appState.renameLiveSpeaker(track: track, groupKey: key, to: newName, rememberVoice: remember)
                                                 }
                                             )
                                             .id(segment.id)
@@ -797,7 +797,7 @@ private struct MeetingDetailView: View {
                             variant: .ghost,
                             helpText: "Copy full note and transcript as Markdown"
                         ) {
-                            let md = TranscriptStore.serializeMarkdown(updatedRecord)
+                            let md = TranscriptStore.serializeMarkdown(updatedRecord, sourceMarkers: false)
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(md, forType: .string)
                             copiedConfirmation = true
@@ -883,10 +883,11 @@ private struct MeetingDetailView: View {
                                                     meetingID: record.id,
                                                     groupKey: segment.speakerGroupKey
                                                 ),
-                                                onRenameSpeaker: { key, newName, remember in
+                                                onRenameSpeaker: { track, key, newName, remember in
                                                     flushPendingSave()
                                                     appState.renameSpeaker(
                                                         inMeetingID: record.id,
+                                                        track: track,
                                                         groupKey: key,
                                                         to: newName,
                                                         rememberVoice: remember

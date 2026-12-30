@@ -547,29 +547,6 @@ public actor LocalSpeakerDiarizer {
         return result
     }
 
-    public func applyRename(speakerID: String, newName: String) {
-        for idx in clusterEngine.clusters.indices
-        where clusterEngine.clusters[idx].id == speakerID || clusterEngine.clusters[idx].name == speakerID {
-            clusterEngine.clusters[idx].name = newName
-        }
-        for track in TranscriptTrack.allCases {
-            guard var state = tracks[track] else { continue }
-            state.spans = state.spans.map { span in
-                guard span.speakerID == speakerID || span.displayName == speakerID else { return span }
-                return DiarizedSpan(
-                    speakerID: span.speakerID,
-                    displayName: newName,
-                    startOffset: span.startOffset,
-                    endOffset: span.endOffset
-                )
-            }
-            if let last = state.lastAssignedSpeaker, last.id == speakerID || last.name == speakerID {
-                state.lastAssignedSpeaker = (last.id, newName)
-            }
-            tracks[track] = state
-        }
-    }
-
     private func processChunk(_ samples: [Float], track: TranscriptTrack, atOffset offset: TimeInterval, duration: TimeInterval) {
         var peak: Float = 0
         for s in samples {

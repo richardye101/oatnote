@@ -251,7 +251,8 @@ public final class TranscriptStore: @unchecked Sendable {
 
     // MARK: - Markdown Serialization & Parsing
 
-    public static func serializeMarkdown(_ record: MeetingRecord) -> String {
+    /// `sourceMarkers` adds the hidden per-line source comments; leave them out of text meant for other people.
+    public static func serializeMarkdown(_ record: MeetingRecord, sourceMarkers: Bool = true) -> String {
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime]
 
@@ -303,7 +304,7 @@ public final class TranscriptStore: @unchecked Sendable {
                     .replacingOccurrences(of: "\n", with: " ")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !cleanText.isEmpty else { continue }
-                lines.append("- **[\(segment.formattedOffset)] \(segment.displaySpeakerName):** \(cleanText)")
+                lines.append("- **[\(segment.formattedOffset)] \(segment.displaySpeakerName):** \(cleanText)\(sourceMarkers ? Self.sourceMarker(for: segment) : "")")
             }
         }
         lines.append("")
@@ -392,6 +393,19 @@ public final class TranscriptStore: @unchecked Sendable {
         return remainder.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// A hidden HTML comment after a transcript line recording whether it came from your mic or the
+    /// call, and which voice it belongs to. Written only when the label alone can't tell: a line
+    /// with a voice ID, a mic line not labelled You, or a call line labelled You.
+    static func sourceMarker(for segment: TranscriptSegment) -> String {
+        let id = segment.speakerID?.replacingOccurrences(of: "-->", with: "").trimmingCharacters(in: .whitespaces)
+        let labelSaysYou = segment.displaySpeakerName == TranscriptTrack.you.rawValue
+        let labelMatchesTrack = (segment.speaker == .you) == labelSaysYou
+        guard (id?.isEmpty == false) || !labelMatchesTrack else { return "" }
+        let source = segment.speaker == .you ? "mic" : "call"
+        if let id, !id.isEmpty { return " <!-- \(source) \(id) -->" }
+        return " <!-- \(source) -->"
+    }
+
     private static func extractTranscriptSection(from body: String) -> String {
         let marker = "\n## Transcript"
         if let startRange = body.range(of: marker, options: .backwards) {
@@ -406,27 +420,40 @@ public final class TranscriptStore: @unchecked Sendable {
     private static func parseTranscriptLines(_ section: String, meetingStart: Date) -> [TranscriptSegment] {
         guard !section.isEmpty, section != "_No transcript captured yet._" else { return [] }
         // Matches: - **[00:14] You:** Hello everyone  or  - **[00:19] Speaker 1:** Sounds good  or  - **[00:25] Alex:** Agreed
-        let pattern = #"^- \*\*\[([0-9:]+)\]\s+(.+?):\*\*\s+(.+)$"#
+        // with an optional source marker at the end: <!-- mic speaker-3 -->
+        let pattern = #"^- \*\*\[([0-9:]+)\]\s+(.+?):\*\*\s+(.+?)(?:\s+<!-- (mic|call)(?: (.+?))? -->)?$"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
 
         var results: [TranscriptSegment] = []
         for line in section.components(separatedBy: .newlines) {
             let nsLine = line as NSString
             let fullRange = NSRange(location: 0, length: nsLine.length)
-            guard let match = regex.firstMatch(in: line, range: fullRange), match.numberOfRanges == 4 else {
+            guard let match = regex.firstMatch(in: line, range: fullRange), match.numberOfRanges == 6 else {
                 continue
+            }
+            func group(_ i: Int) -> String? {
+                let range = match.range(at: i)
+                return range.location == NSNotFound ? nil : nsLine.substring(with: range)
             }
             let timeString = nsLine.substring(with: match.range(at: 1))
             let speakerLabel = nsLine.substring(with: match.range(at: 2)).trimmingCharacters(in: .whitespaces)
             let text = nsLine.substring(with: match.range(at: 3)).trimmingCharacters(in: .whitespaces)
             let offset = parseDuration(timeString)
-            let isYou = speakerLabel == TranscriptTrack.you.rawValue
-            let speaker: TranscriptTrack = isYou ? .you : .others
-            let customName: String? = (isYou || speakerLabel == TranscriptTrack.others.rawValue) ? nil : speakerLabel
+            let speaker: TranscriptTrack
+            let speakerID: String?
+            if let source = group(4) {
+                speaker = source == "mic" ? .you : .others
+                speakerID = group(5)
+            } else {
+                // Written before the marker: the label is all there is.
+                speaker = speakerLabel == TranscriptTrack.you.rawValue ? .you : .others
+                speakerID = speaker == .you ? nil : speakerLabel
+            }
+            let customName: String? = speakerLabel == speaker.rawValue ? nil : speakerLabel
             results.append(
                 TranscriptSegment(
                     speaker: speaker,
-                    speakerID: isYou ? nil : speakerLabel,
+                    speakerID: speakerID,
                     speakerName: customName,
                     text: text,
                     startOffset: offset,

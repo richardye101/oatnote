@@ -105,8 +105,9 @@ public final class VoiceprintStore: @unchecked Sendable {
 
     /// The most samples kept per person. The oldest is dropped when a new one arrives.
     public static let maxSamples = 8
-    /// A wrongly matched voice loses its samples this close to the corrected speaker's voice.
-    public static let correctionRadius: Float = 0.3
+    /// A correction takes back only a sample this close to the speaker's voice: in practice, the very
+    /// sample an earlier rename of the same speaker taught. Similar samples are left alone.
+    public static let correctionRadius: Float = 0.0005
 
     @discardableResult
     public func upsert(name: String, embedding: [Float], duration: Float = 3.0) throws -> SavedVoiceprint {
@@ -115,9 +116,10 @@ public final class VoiceprintStore: @unchecked Sendable {
 
     /// Remembers `embedding` as one more sample of `name`'s voice.
     ///
-    /// When the speaker had been matched to a different saved voice (`correcting`), that voice's
-    /// samples near `embedding` were really this person, so they are removed, and a voice left with
-    /// no samples is forgotten.
+    /// When the speaker had been matched to a different saved voice (`correcting`), only the sample
+    /// that is this speaker's own voice (taught by an earlier rename) is taken back, so a mistaken
+    /// rename can be undone without disturbing that person's other samples. A voice left with no
+    /// samples is forgotten.
     @discardableResult
     public func learn(
         name: String,

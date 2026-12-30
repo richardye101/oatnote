@@ -754,10 +754,10 @@ public final class AppState {
         return loaded
     }
 
-    public func renameLiveSpeaker(groupKey: String, to newName: String, rememberVoice: Bool) {
+    public func renameLiveSpeaker(track: TranscriptTrack, groupKey: String, to newName: String, rememberVoice: Bool) {
         guard let session = activeSession else { return }
         Task {
-            await session.renameSpeaker(groupKey: groupKey, to: newName, rememberVoice: rememberVoice)
+            await session.renameSpeaker(track: track, groupKey: groupKey, to: newName, rememberVoice: rememberVoice)
             if rememberVoice {
                 self.reloadVoiceprints()
             }
@@ -766,6 +766,7 @@ public final class AppState {
 
     public func renameSpeaker(
         inMeetingID meetingID: UUID,
+        track: TranscriptTrack,
         groupKey: String,
         to newName: String,
         rememberVoice: Bool
@@ -774,12 +775,7 @@ public final class AppState {
         guard !trimmed.isEmpty,
               var latest = savedMeetings.first(where: { $0.id == meetingID }) else { return }
 
-        for i in latest.segments.indices {
-            if latest.segments[i].speakerGroupKey == groupKey || latest.segments[i].displaySpeakerName == groupKey {
-                latest.segments[i].speakerName = trimmed
-                latest.segments[i].speakerID = trimmed
-            }
-        }
+        latest.segments = SpeakerRename.renaming(latest.segments, track: track, groupKey: groupKey, to: trimmed)
         saveEditedMeeting(latest)
 
         if rememberVoice, var voice = voices(forMeeting: meetingID)[groupKey] {
@@ -791,7 +787,8 @@ public final class AppState {
                 // Renaming this speaker again should correct the voice just learned, not the old match.
                 voice.matchedVoiceprintID = learned.id
             }
-            if let all = try? meetingVoiceStore.merge([trimmed: voice], into: meetingID) {
+            // Stored under the same group key, so renaming this group again corrects what was just learned.
+            if let all = try? meetingVoiceStore.merge([groupKey: voice], into: meetingID) {
                 voicesByMeeting[meetingID] = all
             }
             reloadVoiceprints()

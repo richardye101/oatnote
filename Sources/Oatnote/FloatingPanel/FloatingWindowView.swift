@@ -337,7 +337,8 @@ struct TranscriptRowView: View {
     var canRememberVoice: Bool = false
     /// Shows a muted "Identifying…" label while the speaker is still unknown.
     var isIdentifying: Bool = false
-    var onRenameSpeaker: ((String, String, Bool) -> Void)? = nil
+    /// Called with the line's track, its group key, the new name, and whether to remember the voice.
+    var onRenameSpeaker: ((TranscriptTrack, String, String, Bool) -> Void)? = nil
 
     @State private var showingRenamePopover = false
     @State private var draftName = ""
@@ -389,7 +390,7 @@ struct TranscriptRowView: View {
                             canRememberVoice: canRememberVoice,
                             suggestions: suggestions,
                             onSave: { newName, shouldRemember in
-                                onRenameSpeaker?(segment.speakerGroupKey, newName, shouldRemember)
+                                onRenameSpeaker?(segment.speaker, segment.speakerGroupKey, newName, shouldRemember)
                                 showingRenamePopover = false
                             }
                         )
