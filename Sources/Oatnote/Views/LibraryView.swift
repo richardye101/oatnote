@@ -276,10 +276,7 @@ private struct StickyNotesHeaderBar: View {
     let onTapWhenScrolled: () -> Void
 
     private var collapsedPreview: String? {
-        notesText
-            .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .first(where: { !$0.isEmpty })
+        NoteImageLinks.previewLine(of: notesText)
     }
 
     private var showCollapsedLook: Bool {
@@ -379,8 +376,12 @@ private struct LiveMeetingDetailView: View {
     /// on once you scroll to the bottom again.
     @State private var isFollowingLive = true
 
+    /// Height of the notes block under the pinned bar, measured as it lays out.
+    @State private var notesBlockHeight: CGFloat = 0
+
+    /// True once the notes have scrolled up out of sight, not merely started to scroll.
     private var isScrolledPastNotes: Bool {
-        scrollOffset > 72
+        scrollOffset > (isNotesCollapsed ? 72 : max(72, notesBlockHeight - 24))
     }
 
     var body: some View {
@@ -488,6 +489,7 @@ private struct LiveMeetingDetailView: View {
                                     .id("live-notes-top")
                                     .padding(.top, 2)
                                     .padding(.bottom, ZDS.Space.xl)
+                                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { notesBlockHeight = $0 }
                                 }
 
                                 Rectangle()
@@ -731,8 +733,12 @@ private struct MeetingDetailView: View {
     @State private var saveIndicator: String?
     @State private var pendingSaveTask: Task<Void, Never>?
 
+    /// Height of the notes block under the pinned bar, measured as it lays out.
+    @State private var notesBlockHeight: CGFloat = 0
+
+    /// True once the notes have scrolled up out of sight, not merely started to scroll.
     private var isScrolledPastNotes: Bool {
-        scrollOffset > 72
+        scrollOffset > (isNotesCollapsed ? 72 : max(72, notesBlockHeight - 24))
     }
 
     var body: some View {
@@ -839,6 +845,7 @@ private struct MeetingDetailView: View {
                                     .onChange(of: editedNotes) { _, _ in scheduleAutoSave() }
                                     .padding(.top, 2)
                                     .padding(.bottom, ZDS.Space.xl)
+                                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { notesBlockHeight = $0 }
                                 }
 
                                 Rectangle()

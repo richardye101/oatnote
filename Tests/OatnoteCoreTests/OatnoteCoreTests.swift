@@ -783,6 +783,14 @@ struct OatnoteCoreTests {
     #expect(FileManager.default.fileExists(atPath: mine.path))
 }
 
+@Test func notesPreviewSkipsImageLinks() {
+    #expect(NoteImageLinks.previewLine(of: "![](attachments/a.png)\nneed to make this less busy\n") == "need to make this less busy")
+    #expect(NoteImageLinks.previewLine(of: "\n  See ![](attachments/a.png) here  \nnext") == "See here")
+    #expect(NoteImageLinks.previewLine(of: "![](attachments/a.png)\n\n![x](attachments/b.png)") == "2 images")
+    #expect(NoteImageLinks.previewLine(of: "![](attachments/a.png)") == "1 image")
+    #expect(NoteImageLinks.previewLine(of: "  \n ") == nil)
+}
+
 @Test func pasteClassification() {
     let png = URL(fileURLWithPath: "/tmp/shot.png"), pdf = URL(fileURLWithPath: "/tmp/a.pdf")
     func kind(_ t: [String], _ f: [URL] = [], _ text: String? = nil) -> NotePasteKind {
