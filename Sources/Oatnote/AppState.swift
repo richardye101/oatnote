@@ -223,6 +223,7 @@ public final class AppState {
         try? store.ensureDirectoryExists()
         reloadSavedMeetings()
         reloadVoiceprints()
+        pruneUnlinkedNoteImages()
         setupDetector()
         scheduleUpdateChecks()
     }
@@ -854,6 +855,16 @@ public final class AppState {
         } catch {
             errorMessage = "Could not save image: \(error.localizedDescription)"
             return nil
+        }
+    }
+
+    /// Clears out pasted images no note links to, such as ones pasted and then undone. Runs only at
+    /// launch: during a session, undo and redo can still bring an unlinked image back. The age
+    /// cutoff spares anything pasted moments ago by a copy that was still running.
+    private func pruneUnlinkedNoteImages() {
+        let store = store
+        Task.detached(priority: .utility) {
+            store.pruneUnlinkedAttachments(olderThan: Date().addingTimeInterval(-10 * 60))
         }
     }
 

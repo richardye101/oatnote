@@ -757,6 +757,32 @@ struct OatnoteCoreTests {
     #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent(unshared).path))
 }
 
+@Test func pruneRemovesOnlyUnlinkedOldImages() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let store = TranscriptStore(directory: dir)
+    let a = UUID()
+    let linked = try store.saveAttachment(pngData: Data([1]), meetingID: a)
+    let unlinked = try store.saveAttachment(pngData: Data([2]), meetingID: a)
+    let fresh = try store.saveAttachment(pngData: Data([3]), meetingID: a)
+    let mine = store.attachmentsDirectory.appendingPathComponent("diagram.png")
+    try Data([4]).write(to: mine)
+    // A note file links the first image; the parser never sees it, so links are read from raw text.
+    try "not even frontmatter\n![](\(linked))\n".write(to: dir.appendingPathComponent("hand-written.md"), atomically: true, encoding: .utf8)
+    let old = Date().addingTimeInterval(-3600)
+    for path in [linked, unlinked] {
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: dir.appendingPathComponent(path).path)
+    }
+    try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: mine.path)
+
+    let removed = store.pruneUnlinkedAttachments(olderThan: Date().addingTimeInterval(-600))
+
+    #expect(removed == 1)
+    #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent(linked).path))
+    #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent(unlinked).path))
+    #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent(fresh).path))
+    #expect(FileManager.default.fileExists(atPath: mine.path))
+}
+
 @Test func pasteClassification() {
     let png = URL(fileURLWithPath: "/tmp/shot.png"), pdf = URL(fileURLWithPath: "/tmp/a.pdf")
     func kind(_ t: [String], _ f: [URL] = [], _ text: String? = nil) -> NotePasteKind {

@@ -110,6 +110,45 @@ public final class TranscriptStore: @unchecked Sendable {
         }
     }
 
+    /// Removes pasted images that no Markdown file in the folder links to any more, such as one
+    /// pasted and then undone. Links are read from each file's raw text, so a note the parser
+    /// can't read still keeps its images. Only files named the way `saveAttachment` names them
+    /// are touched, and only those last changed before `cutoff`. Returns how many were removed.
+    @discardableResult
+    public func pruneUnlinkedAttachments(olderThan cutoff: Date) -> Int {
+        let fm = FileManager.default
+        guard let images = try? fm.contentsOfDirectory(
+            at: attachmentsDirectory, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]
+        ), !images.isEmpty,
+        let notes = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        else { return 0 }
+
+        var linked = Set<String>()
+        for url in notes where url.pathExtension.lowercased() == "md" {
+            // A note that can't be read might link anything, so keep every image.
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else { return 0 }
+            for link in NoteImageLinks.matches(in: text) { linked.insert(link.path) }
+        }
+
+        var removed = 0
+        for image in images where Self.isSavedAttachmentName(image.lastPathComponent)
+            && !linked.contains("attachments/\(image.lastPathComponent)") {
+            guard let modified = try? image.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                  modified < cutoff else { continue }
+            if (try? fm.removeItem(at: image)) != nil { removed += 1 }
+        }
+        return removed
+    }
+
+    /// Matches `<meeting UUID>-<8 hex>.png`, the names `saveAttachment` writes.
+    private static func isSavedAttachmentName(_ name: String) -> Bool {
+        guard name.hasSuffix(".png") else { return false }
+        let stem = name.dropLast(4)
+        guard stem.count == 36 + 1 + 8, UUID(uuidString: String(stem.prefix(36))) != nil,
+              stem.dropFirst(36).first == "-" else { return false }
+        return stem.suffix(8).allSatisfy(\.isHexDigit)
+    }
+
     // MARK: - Filenames
 
     private let fileLock = NSLock()
